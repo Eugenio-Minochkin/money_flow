@@ -1,5 +1,11 @@
 # Money Flow Security Runbook
 
+## Development and release access
+
+Use [disposable development data](REMOTE_DEVELOPMENT.md) in hosted tasks. Keep SSH keys and server passwords outside the checkout, including ignored env files. Git ignores do not protect files from local tools or remove earlier commits. Review screenshots and exports before sharing.
+
+Before delegating write access, check the GitHub branch rules for `master`, the allowed deployment branches for `production`, and the scope of Actions secrets. Prefer a PR with required CI checks, environment-scoped deploy secrets and a verified `PROD_SSH_KNOWN_HOSTS`. Coordinate changes with the release owner so authorized rollbacks still work.
+
 ## Production Layout
 
 - App directory: `/opt/money-flow`
@@ -18,10 +24,10 @@ Do not print `.env.production` in shared logs. Use targeted `grep '^KEY='` only 
    - Telegram BotFather: bot token
    - OpenAI: project API key
    - Deepgram: API key
-2. SSH into the server:
+2. Only for an explicitly authorized production operation, use the operator's SSH configuration outside the development environment.
 
 ```bash
-ssh -i ~/.ssh/money_flow_deploy root@194.233.78.171
+ssh money-flow-production  # example alias in the operator's private SSH config
 ```
 
 3. Edit `/opt/money-flow/.env.production` and replace the relevant values:

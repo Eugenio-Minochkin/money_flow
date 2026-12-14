@@ -2,6 +2,10 @@
 
 Use this guide when changing business logic or UI around the main Money Flow surfaces.
 
+## Remote checks without production
+
+Follow [remote setup](REMOTE_DEVELOPMENT.md) once. On prepared Linux, `npm run test:remote` runs the CI test suites sequentially with Playwright Chromium and a fresh PostgreSQL cluster. Use `MONEY_FLOW_BROWSER=chromium npm run test:browser` for the browser suite alone or `bash scripts/remote.sh postgres` for isolated SQL tests. The regular browser command still uses installed Chrome in CI. Use `npm run dev:remote` separately for manual acceptance, with its own temporary database.
+
 ## Expense Capture Reliability
 
 Run `npm run test:browser` with Google Chrome installed to exercise the production Mini App bundle against synthetic API responses. Cover both currency review forms, retries after losing the initial or final confirmation response, history edits with different device and profile timezones, and a one-off payment on the profile's first day of the month. The CI calendar checks run in UTC, New York and Kathmandu. The PostgreSQL suite checks the stored budget impact, permitted currencies, version conflicts and confirmation replay.
@@ -92,14 +96,15 @@ docker run --rm --name money-flow-postgres-smoke `
   -e POSTGRES_DB=money_flow_test `
   -e POSTGRES_USER=postgres `
   -e POSTGRES_PASSWORD=postgres `
-  -p 5432:5432 `
+  -p 127.0.0.1:5432:5432 `
   postgres:17
 ```
 
-In another shell:
+Only proceed after the new container has started on that exact port. A bind failure could mean an existing database is listening. In another shell:
 
 ```powershell
-$env:DATABASE_URL = "postgres://postgres:postgres@localhost:5432/money_flow_test"
+$env:NODE_ENV = "test"
+$env:DATABASE_URL = "postgres://postgres:postgres@127.0.0.1:5432/money_flow_test"
 npm.cmd run test:integration:postgres
 ```
 

@@ -9,6 +9,12 @@ import {
   requireRuntimeConfig
 } from "../src/config.js";
 
+test("the disposable test server binds only to loopback without changing other listeners", () => {
+  assert.equal(buildConfig({ NODE_ENV: "test" }).listenHost, "127.0.0.1");
+  assert.equal(buildConfig({ NODE_ENV: "production" }).listenHost, undefined);
+  assert.equal(buildConfig({}).listenHost, undefined);
+});
+
 test("release digest send hour accepts only integers from 0 through 23", () => {
   assert.equal(parseReleaseDigestSendHour("0"), 0);
   assert.equal(parseReleaseDigestSendHour("23"), 23);

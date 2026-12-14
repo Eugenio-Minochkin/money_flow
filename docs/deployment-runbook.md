@@ -23,13 +23,14 @@ git checkout -b codex/<short-change-name>
 npm test
 git add <files>
 git commit -m "Describe the change"
+# Only when publication is allowed for this task
 git push -u origin codex/<short-change-name>
-gh pr create --base master --head codex/<short-change-name> --title "Describe the change" --body-file <pr-body.md>
+gh pr create --base master --draft --head codex/<short-change-name> --title "Describe the change" --body-file <pr-body.md>
 ```
 
 After opening or updating the PR, send the user the PR link for review and stop. Do not merge the PR, push to `master`, run deployment, SSH into production, or run production commands unless the user explicitly asks for that exact action.
 
-Production deploy happens only after an approved PR is merged into `master` and CI passes, or through an explicit manual `workflow_dispatch` rollback/deploy requested by the user.
+The intended release path is an approved PR merged into `master`. The workflow condition actually accepts **any push to master** after both CI jobs pass, or a manual `workflow_dispatch`. Approval depends on GitHub settings and operator review. Never dispatch a run to test a branch. An optional manual `ref` can differ from the SHA tested by the jobs.
 
 Useful checks before opening the PR:
 

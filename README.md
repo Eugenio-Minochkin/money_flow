@@ -2,7 +2,21 @@
 
 Telegram bot + Mini App for the first vertical slice of personal expense tracking.
 
-Implemented MVP slice:
+## Start in Codex Cloud
+
+Use the [remote development guide](docs/REMOTE_DEVELOPMENT.md) to prepare a clean Linux checkout, run the API and Mini App with synthetic data, and hand off a tested change from your phone. No production credentials, Docker daemon or local files are required.
+
+```bash
+# Debian/Ubuntu with Node from .nvmrc and PostgreSQL server + pg_virtualenv
+npm ci
+node node_modules/playwright-core/cli.js install --with-deps --only-shell chromium
+npm run test:remote
+npm run dev:remote
+```
+
+Open [the simulator](http://127.0.0.1:3000/dev) inside the environment. Stopping the demo discards its temporary database. For unit tests alone, run `npm ci` and `npm test`.
+
+## Features
 
 - `/start` creates or updates a Telegram user and runs onboarding for language, base currency, and budget setup.
 - Text like `кофе 70 бат` creates a draft; Telegram voice messages can be transcribed when Deepgram is configured.
@@ -38,10 +52,12 @@ The regression coverage for the most fragile path lives in `apps/api/test/budget
 
 ## Run locally
 
-1. Copy env:
+Use Node.js from `.nvmrc`. These Windows commands use the persistent local Compose volume. The API migrates the configured database at startup. Use a dedicated development database and check for inherited environment variables first.
+
+1. Create the local env only if missing:
 
    ```powershell
-   Copy-Item .env.example .env
+   if (-not (Test-Path .env)) { Copy-Item .env.example .env }
    ```
 
 2. Start Postgres:
@@ -53,7 +69,7 @@ The regression coverage for the most fragile path lives in `apps/api/test/budget
 3. Install dependencies:
 
    ```powershell
-   npm.cmd install
+   npm.cmd ci
    ```
 
 4. Start API + Mini App static server:
@@ -64,7 +80,7 @@ The regression coverage for the most fragile path lives in `apps/api/test/budget
 
 The API listens on `http://localhost:3000`. The Mini App is served from the same origin.
 
-To preview only the Mini App UI before merging changes, run:
+For static assets only, run the following. The static server has no API or seeded data.
 
 ```powershell
 npm.cmd run dev:miniapp
@@ -78,12 +94,12 @@ http://localhost:3000/?telegramUserId=100001
 
 ## Local acceptance sandbox
 
-Use this flow before marking a feature PR ready for merge or deploy. It uses only local/dev data and the demo Telegram user `100001`.
+Use `npm run dev:remote` on prepared Linux. The Windows alternative below **truncates existing tables** in the configured database. Use it only with an explicitly disposable local database. A local address alone does not prove it is safe. Never use a working volume or forwarded port.
 
 1. Copy env:
 
    ```powershell
-   Copy-Item .env.example .env
+   if (-not (Test-Path .env)) { Copy-Item .env.example .env }
    ```
 
 2. Start Postgres:
@@ -95,7 +111,7 @@ Use this flow before marking a feature PR ready for merge or deploy. It uses onl
 3. Install dependencies:
 
    ```powershell
-   npm.cmd install
+   npm.cmd ci
    ```
 
 4. Reset and seed the local database:
@@ -199,17 +215,19 @@ Before merge/deploy I should be able to:
 
 Voice message acceptance should be tested in a future phase with a real development Telegram bot. The browser simulator is enough for text, inline buttons, Mini App, and budget logic, but voice depends on the real Telegram client and file flow.
 
-Future phase:
+For a separately authorized device test outside the hosted demo:
 
 1. Create a separate development bot through BotFather.
-2. Put the development token in local `.env` as `TELEGRAM_BOT_TOKEN`.
-3. Confirm `DATABASE_URL` points only to a local/dev database.
+2. Use development-only credentials for `TELEGRAM_BOT_TOKEN`, `TELEGRAM_WEBHOOK_SECRET` and voice transcription.
+3. Confirm `DATABASE_URL` points only to a disposable database.
 4. Start the local API with `npm run dev:api`.
-5. Open a local tunnel to `http://localhost:3000`.
-6. Set the dev bot webhook to the `/telegram/webhook` route on the tunnel URL.
+5. Expose only `POST /telegram/webhook` over HTTPS. Keep `/dev`, the Mini App and API private.
+6. Register the development webhook with its matching secret token.
 7. Send a voice message from Telegram and verify it end-to-end against the local database.
 
 ## Production deploy
+
+Follow the [deployment runbook](docs/deployment-runbook.md) and [existing GitHub Actions workflow](.github/workflows/deploy.yml). A merge into `master` triggers CI and can deploy automatically. Manual dispatch is also a production operation. The following server setup is for authorized operators only.
 
 The production setup uses Docker Compose with:
 
@@ -220,7 +238,7 @@ The production setup uses Docker Compose with:
 On the server:
 
 ```bash
-cp .env.production.example .env.production
+test -e .env.production || cp .env.production.example .env.production
 ```
 
 Edit `.env.production`:
@@ -257,7 +275,7 @@ https://$APP_DOMAIN
 
 ## Telegram webhook
 
-Set `TELEGRAM_BOT_TOKEN` in `.env`, expose the local server with a tunnel, then point Telegram to the public `/telegram/webhook` URL.
+The hosted demo uses `/dev/telegram/update` internally. It needs no public webhook or Telegram token.
 
 For local dry runs without a token, Telegram send calls are logged to stdout.
 
