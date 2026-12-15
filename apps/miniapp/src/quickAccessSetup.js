@@ -21,6 +21,9 @@ export async function activatePreparedShortcut({ api, telegramUserId, preparatio
   try {
     await api(`/api/quick-access-token-preparations/${preparationId}/activate`, { method: "POST", body: { telegramUserId } });
   } catch (error) {
+    if (error.status === 409 && ["quick_access_preparation_expired", "quick_access_preparation_not_found", "quick_access_preparation_superseded"].includes(error.body?.error)) {
+      return { status: "preparation_invalid" };
+    }
     return { status: "activation_failed", error };
   }
   try { openShortcut?.(shortcutUrl); } catch { /* retain the ready state with a manual Open Shortcut action */ }

@@ -80,6 +80,20 @@ test("safe Shortcut capture saves immediately with a compact result", async () =
   assert.equal(repository.financialFacts(), 1);
 });
 
+test("Shortcut dictation preserves the spoken decimal and stores the original transcript", async () => {
+  const now = new Date("2026-08-14T09:00:00.000Z");
+  const text = "такси три точка пятьдесят индийских рупий";
+  const repository = createRepository([item({ amount: 3.5, currency: "INR" })]);
+  const result = await processShortcutCapture({
+    user, tokenId: 9, clientRequestId: "dictated-rupees", text, now, repository,
+    expenseParser: { parse: (value, options) => parseExpenseText(value, { ...options, now }) }
+  });
+  assert.equal(result.draft.items[0].amount, 3.5);
+  assert.equal(result.draft.items[0].currency, "INR");
+  assert.equal(result.draft.source_text, text);
+  assert.equal(result.state, "saved");
+});
+
 test("Shortcut replies use concise terminal RU/EN Siri wording", async () => {
   const items = [item()];
   const russian = await processShortcutCapture({ user: { ...user, interface_language: "ru" }, tokenId: 9, clientRequestId: "russian-wording", text: "coffee 180", expenseParser: { parse: async () => ({ expenses: items }) }, repository: createRepository(items) });

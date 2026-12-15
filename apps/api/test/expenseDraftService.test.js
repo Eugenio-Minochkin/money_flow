@@ -156,6 +156,8 @@ test("Same-process concurrent Shortcut retries share one parser call and draft",
   assert.equal(parserCalls, 1);
   assert.equal(firstResult.draft.id, 44);
   assert.equal(secondResult.draft.id, 44);
+  assert.equal(firstResult.replayed, false);
+  assert.equal(secondResult.replayed, true);
 });
 
 test("Mini App Quick Capture replays a completed user request without parsing another draft", async () => {

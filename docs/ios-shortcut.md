@@ -6,6 +6,12 @@ In the Mini App the user opens **Settings → Quick access → Siri & Shortcut**
 
 The Mini App never renders the raw key by default. If iOS rejects automatic clipboard access, it does not open the iCloud Shortcut; only the explicit **Show key** recovery action reveals the in-memory key in a selectable read-only field. Closing or completing setup clears that value. A failed copy or activation leaves the prior active key valid. `shortcutConfigured` means an active key exists; it does not prove that iOS installed the Shortcut, so the UI says that the key is ready and keeps an explicit **Open Shortcut** action. Missing or failed configuration receives a concise retry/support state instead of an unfinished-feature placeholder.
 
+## Troubleshooting installation
+
+- The prepared key expires after ten minutes. If the server reports that the preparation expired or was replaced, start setup again. A connection error allows retrying the same preparation.
+- If the key is active but iCloud did not open, tap **Open Shortcut**. That button only opens the link. If the key is no longer on the clipboard, use **Set up again** and paste the new key during import. Activating the new key revokes the previous key.
+- Without a shared iCloud link, retry loading settings and check the configured `IOS_SHORTCUT_URL` before attempting installation. The app cannot verify installation on the phone. Invoke the shortcut by the name shown in Shortcuts.
+
 ## Canonical shared Shortcut
 
 Publish exactly one generic iCloud Shortcut; its public content must contain no user-specific Quick Access key. Apple Import Questions clear the configured field from the shared copy and ask each recipient to provide their own value. Configure one Import Question for the field used as the bearer key, with user-facing text **«Ключ доступа Money Flow»**. Before sharing, use **Customize Shortcut** to prove that the import flow contains exactly that one question.
