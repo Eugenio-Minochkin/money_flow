@@ -2,6 +2,36 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { isQuickCaptureAutoSaveEligible, processMiniAppQuickCapture } from "../src/quickCapture.js";
 
+test("Repeat uses an owned expense as a fresh editable draft, even on a retry", async () => {
+  let created = null;
+  let reads = 0;
+  const repository = {
+    async claimMiniAppQuickCaptureRequest() {
+      return created ? { state: "completed", draft: created } : { state: "claimed", claimVersion: 1 };
+    },
+    async releaseMiniAppQuickCaptureRequest() {},
+    async getExpenseForTelegramUser(id, owner) {
+      reads++;
+      assert.equal(owner, 55);
+      return id === "12" ? { description: "Coffee", amount_original: "135", currency_original: "THB",
+        category_slug: "food_cafe", tags: ["break"], budget_impact: "regular", spent_at: "2025-12-01T08:00:00Z" } : null;
+    },
+    async completeMiniAppQuickCaptureRequest({ items }) {
+      created = { id: 6, items };
+      return { draft: created };
+    }
+  };
+  const request = { user: { id: 2, telegram_user_id: 55, travel_currency: "EUR" }, clientRequestId: "r1", repository };
+  await assert.rejects(processMiniAppQuickCapture({ ...request, repeatExpenseId: "90" }), { code: "expense_unavailable" });
+  const start = Date.now();
+  const result = await processMiniAppQuickCapture({ ...request, repeatExpenseId: "12" });
+  const item = result.draft.items[0];
+  assert.ok(Date.parse(item.spent_at) >= start);
+  assert.deepEqual([item.amount, item.currency, item.description, item.tags, item.needs_review], [135, "THB", "Coffee", ["break"], true]);
+  assert.equal((await processMiniAppQuickCapture({ ...request, repeatExpenseId: "12" })).draft.id, 6);
+  assert.equal(reads, 2);
+});
+
 test("only a confident single-item Quick Capture may save immediately", () => {
   const safe = { amount: 70, currency: "THB", spent_at: "2026-08-14T08:00:00.000Z", category_slug: "food_cafe", needs_review: false };
   assert.equal(isQuickCaptureAutoSaveEligible([safe], { now: new Date("2026-08-14T09:00:00.000Z") }), true);

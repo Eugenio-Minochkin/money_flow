@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 
 import { matchesExpenseSearch, parseAmountSearch } from "../src/expenseSearch.js";
+import { categories } from "../../miniapp/src/categories.js";
 
 const expense = {
   amount_original: 2200,
@@ -49,4 +50,14 @@ test("matchesExpenseSearch preserves description, category and tag matching", ()
   assert.equal(matchesExpenseSearch(expense, "grocer"), true);
   assert.equal(matchesExpenseSearch(expense, "HOME"), true);
   assert.equal(matchesExpenseSearch(expense, "transport"), false);
+});
+
+test("displayed Russian and English category names match expenses even when their title is unrelated", () => {
+  for (const [category_slug, ru, , en] of categories) {
+    for (const label of [ru, en]) {
+      assert.equal(matchesExpenseSearch({ category_slug }, label.toUpperCase()), true, label);
+    }
+  }
+  assert.equal(matchesExpenseSearch({ category_slug: "food_cafe", description: "Кофе" }, "еда и кафе"), true);
+  assert.equal(matchesExpenseSearch({ category_slug: "health" }, "здоровье"), true);
 });

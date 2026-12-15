@@ -6257,6 +6257,58 @@ test("DELETE without pending deletion does not confirm and flows normally", asyn
   assert.ok(repo.events.some((event) => event.eventName === "message_received"));
 });
 
+test("a spoken hypothetical is answered without parsing or recording an expense", async () => {
+  const calls = [];
+  const repo = fakeRepository();
+  repo.dashboard = async () => ({ snapshot: { baseCurrency: "THB", freeRemaining: 1000, daysLeftInMonth: 3 } });
+  const bot = createTelegramBot({ token: "test", miniAppUrl: "http://localhost:3000", repository: repo,
+    voiceTranscriber: { isConfigured: () => true, async transcribeTelegramVoice() { return "Если я потрачу 300 бат?"; } },
+    expenseParser: { parse: () => assert.fail("should not parse") },
+    telegramClient: capturingClient(calls) });
+  await bot.handleUpdate({ message: { message_id: 55, chat: { id: 10 }, from: { id: 100 },
+    voice: { file_id: "voice-1", mime_type: "audio/ogg" } } });
+  assert.ok(calls.some(call => /350 THB в день/.test(call.text)));
+  assert.equal(repo.savedDraftIds.size, 0);
+});
+
+test("photo help only advertises scanning when enabled", async () => {
+  for (const enabled of [true, false]) {
+    const messages = [];
+    const bot = createTelegramBot({ token: "test", miniAppUrl: "http://localhost:3000",
+      repository: fakeRepository(), telegramClient: captureTelegramClient(messages),
+      expenseEvidenceImportService: enabled ? {} : null });
+    await bot.handleUpdate(textUpdate("/help", 100));
+    assert.equal(messages[0].text.includes("фото чека"), enabled);
+  }
+});
+
+test("purchase questions are read only, including unclear amounts and foreign currencies", async () => {
+  for (const [text, expected] of [
+    ["Если я сейчас куплю наушники за 5 000 бат, сколько останется?", /11\s200 THB/],
+    ["Прикинуть покупку 16500", /300 THB/],
+    ["Могу ли я купить обед за 10 USD?", /одну сумму/i],
+    ["Если куплю за 100 ¥?", /одну сумму/i],
+    ["Можно ли потратить 3000 бат?", /825 THB/],
+    ["А если куплю телефон за 3000 бат?", /825 THB/],
+    ["Что будет, если я потрачу 3000?", /825 THB/],
+    ["/whatif 1,000", /одну сумму/i],
+    ["Что если куплю 2 билета за 300?", /одну сумму/i],
+    ["/whatif 3000", /825 THB/]
+  ]) {
+    const messages = [];
+    const repo = fakeRepository();
+    repo.user.base_currency = "THB";
+    repo.dashboard = async () => ({ snapshot: { baseCurrency: "THB", freeRemaining: 16200, reserve: { amount: 3000 }, daysLeftInMonth: 17 } });
+    let parsed = false;
+    const bot = createTelegramBot({ token: "test", miniAppUrl: "http://localhost:3000", repository: repo,
+      telegramClient: captureTelegramClient(messages), expenseParser: { async parse() { parsed = true; throw new Error("must not parse"); } } });
+    await bot.handleUpdate(textUpdate(text, 100));
+    assert.equal(parsed, false, text);
+    assert.match(messages.at(-1).text, expected);
+    assert.equal(repo.savedDraftIds.size, 0);
+  }
+});
+
 function fakeRepository() {
   return {
     user: { id: 1, interface_language: "ru", onboarding_step: "completed" },

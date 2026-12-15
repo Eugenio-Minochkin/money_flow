@@ -3,6 +3,18 @@ import assert from "node:assert/strict";
 
 import { paidPlannedPaymentUndoOccurrences, runPlannedPaymentUndo } from "../src/plannedPaymentUndo.js";
 
+test("undo of a linked expense explains that history will be preserved", async () => {
+  const messages = [];
+  await runPlannedPaymentUndo({
+    button: { disabled: false }, item: { id: 3, paid_occurrences: { "2026-07-15": { linked_existing: true } } },
+    occurrenceDate: "2026-07-15", confirm: text => { messages.push(text); return true; },
+    undoRequest: async () => ({ status: "undone", expensePreserved: true }),
+    loadDashboard: async () => {}, loadHistory: async () => {}, showToast: text => messages.push(text),
+    translate: key => key, formatOccurrenceDate: date => date
+  });
+  assert.deepEqual(messages, ["plan.unlink", "plan.unlinked"]);
+});
+
 test("planned payment undo confirms an exact occurrence and sends one DELETE lifecycle", async () => {
   const button = { disabled: false, dataset: {}, isConnected: true };
   const calls = [];

@@ -38,6 +38,11 @@ Run `node --test apps/api/test/exchangeRates.test.js` for provider coverage and 
 
 ## Always Consider
 
+- In RU and EN, compare the purchase estimate on Home and in Telegram with the same snapshot. Check reserve use, a shortfall and the final day. Confirm that text, voice and malformed questions never become expenses. Repeating opens a current draft and preserves the original.
+- Cover small Telegram safe areas, masking, long Quick Capture reviews, mixed and unknown currencies, History filters and report links. A failed draft read must leave saved rows usable. Verify both cancelling a currency change and a server refusal followed by an unrelated settings save.
+- On disposable PostgreSQL, test concurrent plan-link clicks, stale callbacks, prior-day linking, schedule protection, Undo, daily and advance reminder timing and trip boundaries. Verify the original expense survives unlinking. Simulate post-commit refresh and summary delivery failures.
+- On devices, check iOS and Android keyboard insets, Siri installation on iPhone, real voice transcription, Telegram receipts, summary delivery and reminder actions. Synthetic browser tests and mocked Telegram calls do not cover those integrations.
+
 - Monthly budget calculation.
 - Budget top-up calculation on top of regular budgets, overrides, and partial-month budgets.
 - Mid-month onboarding budget behavior.

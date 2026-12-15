@@ -1,4 +1,4 @@
-import { formatMonthlyReport, formatWeeklyReport } from "./reportFormat.js";
+import { formatMonthlyReport, formatTravelSummary, formatWeeklyReport } from "./reportFormat.js";
 import { monthlyReportKeyboard, weeklyReportKeyboard } from "./reportKeyboards.js";
 import {
   monthlyPeriodForSend,
@@ -13,6 +13,18 @@ const ZERO_DECIMAL_DISPLAY_CURRENCIES = new Set(["THB", "RUB", "IDR", "BYN"]);
 const REPORT_DELIVERY_STALE_MS = 15 * 60_000;
 const REPORT_DELIVERY_MAX_ATTEMPTS = 2;
 const REPORT_DELIVERY_RECOVERY_LIMIT = 100;
+
+export async function sendTravelSummary({ repository, telegramUserId, endedTripId, sendMessage }) {
+  try {
+    const summary = await repository.getTravelSummary(telegramUserId, endedTripId);
+    if (!summary) return "failed";
+    const sent = await sendMessage({ chatId: telegramUserId, text: formatTravelSummary(summary), requestTimeoutMs: 5000 });
+    return sent?.result?.message_id || sent?.message_id ? "sent" : "failed";
+  } catch {
+    // The trip already ended. A delivery failure must not trigger another settings write.
+    return "failed";
+  }
+}
 
 export function buildReportMetrics(input = {}) {
   const currency = input.currency ?? "THB";
@@ -205,15 +217,15 @@ export function createReportService(options = {}) {
     await safeRecordAppEvent(repository, user.id, `${reportType}_report_generated`, deliveryMetadata(report));
 
     try {
+      const keyboard = reportType === "monthly" ? monthlyReportKeyboard : weeklyReportKeyboard;
       const response = await sendMessage({
         chatId: Number(user.telegram_user_id),
         reportType,
         text: reportType === "monthly"
           ? formatMonthlyReport(report, { language: user.interface_language })
           : formatWeeklyReport(report, { language: user.interface_language }),
-        replyMarkup: reportType === "monthly"
-          ? monthlyReportKeyboard(miniAppUrl, Number(user.telegram_user_id), period, user.interface_language)
-          : weeklyReportKeyboard(miniAppUrl, Number(user.telegram_user_id), period, user.interface_language)
+        replyMarkup: keyboard(miniAppUrl, Number(user.telegram_user_id), period, user.interface_language,
+          report.comparison?.available ? report.changes : [])
       });
       await repository.markReportDeliverySent({
         userId: user.id,

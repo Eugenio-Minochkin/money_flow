@@ -61,6 +61,39 @@ test("does not send before 22:00 local time or when global kill switch is disabl
   assert.equal(killed.sent, 0);
 });
 
+test("respects each user's local evening hour, opt-out and the 48-hour cap", async () => {
+  const user = { timezone: "America/New_York", created_at: "2026-03-01T00:00:00Z" };
+  const users = [
+    { ...user, id: 1, telegram_user_id: 101, daily_reminder_hour: 18 },
+    { ...user, id: 2, telegram_user_id: 102, daily_reminder_hour: 23 },
+    { ...user, id: 3, telegram_user_id: 103, daily_reminder_hour: 18, daily_entry_reminder_enabled: false },
+    { ...user, id: 4, telegram_user_id: 104, daily_reminder_hour: 18, recentDelivery: true },
+    { ...user, id: 5, telegram_user_id: 105 }
+  ];
+  const sent = [];
+  let current;
+  const service = createDailyReminderService({
+    repository: fakeRepo(users),
+    sendMessage: async (message) => sent.push(message.chatId),
+    globalEnabled: true,
+    now: () => new Date(current)
+  });
+
+  current = "2026-03-08T21:59:00Z";
+  assert.equal((await service.runOnce()).sent, 0);
+  current = "2026-03-08T22:00:00Z";
+  await service.runOnce();
+  assert.deepEqual(sent, [101]);
+  users[0].hasDelivery = true;
+  current = "2026-03-09T02:00:00Z";
+  await service.runOnce();
+  assert.deepEqual(sent, [101, 105]);
+  users[4].hasDelivery = true;
+  current = "2026-03-09T03:00:00Z";
+  await service.runOnce();
+  assert.deepEqual(sent, [101, 105, 102]);
+});
+
 test("skips activity, no-spending marks, duplicate delivery, recent delivery and new users", async () => {
   const users = [
     { id: 1, telegram_user_id: 101, timezone: "Asia/Bangkok", created_at: "2026-06-20T00:00:00Z", hasActivity: true },

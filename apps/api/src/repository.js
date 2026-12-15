@@ -16,7 +16,7 @@ import {
 } from "../../../packages/shared/src/time.js";
 import { calculateReserveState, validateReserveCapacity } from "../../../packages/shared/src/reserve.js";
 import { createExchangeRateProvider } from "./exchangeRates.js";
-import { matchesExpenseSearch, parseAmountSearch } from "./expenseSearch.js";
+import { matchesExpenseSearch, matchingCategorySlugs, parseAmountSearch } from "./expenseSearch.js";
 import {
   normalizePlannedDateKey,
   plannedOccurrenceDateKeysForPeriod
@@ -27,6 +27,7 @@ import { formatReportMoney } from "./reportFormat.js";
 import { priorMonthlyBounds, priorWeeklyBounds } from "./reportPeriods.js";
 import { categoryLabel } from "../../../packages/shared/src/categories.js";
 import { classifyExplicitAcceptanceDraft } from "./smartSave.js";
+import { findPlanLink, parsePlanLink } from "./planLink.js";
 import { classifyExpenseEvidenceDuplicate } from "./expenseEvidenceDedupe.js";
 import {
   MONTHLY_CHANGE_ABSOLUTE_TOTAL_SHARE,
@@ -1980,15 +1981,81 @@ export function createRepository(pool, options = {}) {
       if (currency !== null && (typeof currency !== "string" || !isSupportedCurrency(currency))) {
         throw codedError("Currency is not supported", "unsupported_currency");
       }
-      const result = await pool.query(
-        `UPDATE users SET travel_currency = $1
-         WHERE telegram_user_id = $2 RETURNING travel_currency`,
-        [normalizeCurrency(currency, null), telegramUserId]
+      const next = normalizeCurrency(currency, null);
+      const client = await pool.connect();
+      try {
+        await client.query("BEGIN");
+        const { rows: [owner] } = await client.query(
+          "SELECT id, travel_currency FROM users WHERE telegram_user_id = $1 FOR UPDATE", [telegramUserId]
+        );
+        if (!owner || owner.travel_currency === next) {
+          await client.query("COMMIT");
+          return owner ? { travel_currency: next } : null;
+        }
+        const { rows: [updated] } = await client.query(
+          `UPDATE users SET travel_currency = $1
+           WHERE telegram_user_id = $2 RETURNING travel_currency`, [next, telegramUserId]
+        );
+        if (owner.travel_currency === null) {
+          await client.query("INSERT INTO travel_periods (user_id, started_at) VALUES ($1, clock_timestamp())", [owner.id]);
+        } else if (next === null) {
+          const closed = await client.query(
+            "UPDATE travel_periods SET ended_at = clock_timestamp() WHERE user_id = $1 AND ended_at IS NULL RETURNING id",
+            [owner.id]
+          );
+          // Preserve the unknown start of a legacy trip rather than counting earlier days as home days.
+          const period = closed.rows[0] ?? (await client.query(
+            "INSERT INTO travel_periods (user_id, ended_at) VALUES ($1, clock_timestamp()) RETURNING id", [owner.id]
+          )).rows[0];
+          updated.endedTripId = period.id;
+        }
+        await client.query("COMMIT");
+        return updated;
+      } catch (error) {
+        await client.query("ROLLBACK");
+        throw error;
+      } finally {
+        client.release();
+      }
+    },
+
+    async getTravelSummary(telegramUserId, periodId) {
+      const { rows: [trip] } = await pool.query(
+        `SELECT u.id, u.created_at, u.timezone, u.base_currency, u.interface_language, p.started_at, p.ended_at
+         FROM travel_periods p JOIN users u ON u.id = p.user_id
+         WHERE u.telegram_user_id = $1 AND p.id = $2 AND p.ended_at IS NOT NULL`,
+        [telegramUserId, periodId]
       );
-      return result.rows[0] ?? null;
+      if (!trip) return null;
+      const timeZone = userTimezone(trip);
+      const summary = {
+        startedAt: trip.started_at, endedAt: trip.ended_at, timeZone,
+        currency: trip.base_currency, language: trip.interface_language
+      };
+      if (!trip.started_at) return summary;
+
+      const { rows: categories } = await pool.query(
+        `SELECT category_slug, base_currency, SUM(amount_base) AS total
+         FROM expenses WHERE user_id = $1 AND spent_at >= $2 AND spent_at < $3
+         GROUP BY category_slug, base_currency ORDER BY total DESC, category_slug`,
+        [trip.id, trip.started_at, trip.ended_at]
+      );
+      if (categories.some((row) => row.base_currency !== trip.base_currency)) return { ...summary, mixedBase: true };
+      const startDate = sharedLocalDateKey(trip.started_at, timeZone);
+      const endDate = sharedLocalDateKey(new Date(trip.ended_at.getTime() - 1), timeZone);
+      const days = Math.max(1, 1 + (Date.parse(endDate) - Date.parse(startDate)) / 86_400_000);
+      const total = roundMoney(categories.reduce((sum, item) => sum + Number(item.total), 0));
+      const homeDaily = categories.length ? await homeDailyBeforeTrip(pool, trip, startDate, timeZone) : null;
+      return { ...summary, days, total, categories, homeDaily };
     },
 
     async updateUserSettings(telegramUserId, settings, now = new Date()) {
+      const { dailyReminderHour, plannedReminderAhead } = settings;
+      if ((Object.hasOwn(settings, "dailyReminderHour")
+          && (!Number.isInteger(dailyReminderHour) || dailyReminderHour < 18 || dailyReminderHour > 23))
+        || (Object.hasOwn(settings, "plannedReminderAhead") && typeof plannedReminderAhead !== "boolean")) {
+        throw codedError("Invalid reminder settings", "invalid_reminder_settings");
+      }
       const hasMonthlyBudgetAmount = Object.hasOwn(settings, "monthlyBudgetAmount");
       const monthlyBudgetAmount = hasMonthlyBudgetAmount ? Number(settings.monthlyBudgetAmount) : null;
       const weeklyBudgetAmount = settings.weeklyBudgetAmount === "" || settings.weeklyBudgetAmount == null
@@ -2041,8 +2108,18 @@ export function createRepository(pool, options = {}) {
              budget_advice_enabled = $8,
              daily_entry_reminder_enabled = $9,
              interface_theme = $10,
-             timezone = $11
+             timezone = $11,
+             daily_reminder_hour = COALESCE($13, daily_reminder_hour),
+             planned_reminder_ahead = COALESCE($14, planned_reminder_ahead)
          WHERE telegram_user_id = $12
+           AND (base_currency = $2 OR (
+             NOT EXISTS (SELECT 1 FROM expenses WHERE user_id = users.id)
+             AND NOT EXISTS (SELECT 1 FROM planned_expenses WHERE user_id = users.id)
+             AND NOT EXISTS (SELECT 1 FROM budget_topups WHERE user_id = users.id)
+             AND NOT EXISTS (SELECT 1 FROM monthly_budget_overrides WHERE user_id = users.id)
+             AND NOT EXISTS (SELECT 1 FROM month_baselines WHERE user_id = users.id AND amount_base <> 0)
+             AND NOT EXISTS (SELECT 1 FROM monthly_reserve_instances WHERE user_id = users.id)
+           ))
          RETURNING *`,
         [
           monthlyBudgetAmount,
@@ -2056,10 +2133,15 @@ export function createRepository(pool, options = {}) {
           dailyEntryReminderEnabled,
           interfaceTheme,
           timeZone,
-          telegramUserId
+          telegramUserId,
+          dailyReminderHour ?? null,
+          plannedReminderAhead ?? null
         ]
       );
       const user = result.rows[0] ?? null;
+      if (!user && baseCurrency !== currentUser.base_currency) {
+        throw codedError("Cannot change the currency of existing records", "base_currency_has_history");
+      }
       if (user) await invalidateDailyBudgetSnapshot(pool, user.id, now, resolveUserTimeZone(user));
       if (user && baseCurrency !== currentUser.base_currency) {
         await this.recordAppEvent(user.id, "currency_changed", {
@@ -2092,11 +2174,13 @@ export function createRepository(pool, options = {}) {
                 users.telegram_user_id,
                 users.timezone,
                 users.interface_language,
+                users.planned_reminder_ahead,
                 COALESCE((
                   SELECT jsonb_agg(jsonb_build_object(
                     'occurrence_date', reminders.occurrence_date::text,
                     'next_reminder_local_date', reminders.next_reminder_local_date::text,
                     'last_sent_local_date', reminders.last_sent_local_date::text,
+                    'ahead_sent_local_date', reminders.ahead_sent_local_date::text,
                     'status', reminders.status,
                     'tg_chat_id', reminders.tg_chat_id,
                     'tg_message_id', reminders.tg_message_id
@@ -2124,6 +2208,34 @@ export function createRepository(pool, options = {}) {
     },
 
     async claimPlannedPaymentReminder(input) {
+      if (input.ahead) {
+        const result = await pool.query(
+          `INSERT INTO planned_payment_reminders (
+             user_id, planned_expense_id, occurrence_date, ahead_sent_local_date, timezone_used
+           )
+           SELECT pe.user_id, pe.id, $3::date, $4::date, $5::text
+           FROM planned_expenses pe
+           JOIN users ON users.id = pe.user_id
+           WHERE pe.user_id = $1 AND pe.id = $2 AND pe.active
+             AND users.planned_reminder_ahead AND NOT users.bot_blocked
+             AND users.onboarding_step = 'completed'
+             AND $3::date = $4::date + 1
+             AND NOT EXISTS (
+               SELECT 1 FROM planned_expense_payments payments
+               JOIN expenses linked ON linked.id = payments.expense_id AND linked.user_id = pe.user_id
+               WHERE payments.planned_expense_id = pe.id AND payments.occurrence_date = $3
+             )
+           ON CONFLICT (planned_expense_id, occurrence_date)
+           DO UPDATE SET ahead_sent_local_date = EXCLUDED.ahead_sent_local_date, updated_at = now()
+           WHERE planned_payment_reminders.status = 'active'
+             AND planned_payment_reminders.ahead_sent_local_date IS NULL
+             AND planned_payment_reminders.last_sent_local_date IS NULL
+             AND planned_payment_reminders.next_reminder_local_date IS NULL
+           RETURNING *`,
+          [input.userId, input.plannedExpenseId, input.occurrenceDate, input.localDate, input.timezoneUsed]
+        );
+        return result.rows[0] ?? null;
+      }
       const result = await pool.query(
         `INSERT INTO planned_payment_reminders (
            user_id, planned_expense_id, occurrence_date, next_reminder_local_date,
@@ -2155,6 +2267,17 @@ export function createRepository(pool, options = {}) {
     },
 
     async releasePlannedPaymentReminderClaim(input) {
+      if (input.ahead) {
+        const result = await pool.query(
+          `UPDATE planned_payment_reminders
+           SET ahead_sent_local_date = NULL, updated_at = now()
+           WHERE user_id = $1 AND planned_expense_id = $2 AND occurrence_date = $3
+             AND ahead_sent_local_date = $4 AND status = 'active'
+           RETURNING *`,
+          [input.userId, input.plannedExpenseId, input.occurrenceDate, input.localDate]
+        );
+        return result.rows[0] ?? null;
+      }
       const result = await pool.query(
         `UPDATE planned_payment_reminders
          SET last_sent_local_date = $5,
@@ -2226,6 +2349,7 @@ export function createRepository(pool, options = {}) {
          JOIN users ON users.id = pe.user_id
          WHERE reminders.planned_expense_id = $1
            AND users.telegram_user_id = $2
+           AND reminders.last_sent_local_date IS NOT NULL
            AND reminders.occurrence_date = $3`,
         [plannedExpenseId, telegramUserId, occurrenceDate]
       );
@@ -2247,6 +2371,7 @@ export function createRepository(pool, options = {}) {
          FROM planned_expenses pe, users
          WHERE reminders.planned_expense_id = $1
            AND reminders.occurrence_date = $3
+           AND reminders.last_sent_local_date IS NOT NULL
            AND reminders.planned_expense_id = pe.id
            AND pe.user_id = users.id
            AND users.telegram_user_id = $2
@@ -3711,12 +3836,17 @@ export function createRepository(pool, options = {}) {
         clientReleased = true;
         client.release();
       };
-      const readDashboardSnapshot = async () => {
+      const savedContext = async (expenses) => {
+        if (!ownsTransaction) return { dashboardSnapshot: null };
         try {
-          return (await this.dashboard(telegramUserId)).snapshot;
+          const dashboard = await this.dashboard(telegramUserId, options.planLinkAt);
+          const planLink = options.planLinkAt && expenses.length === 1
+            ? findPlanLink(expenses[0], dashboard.plannedExpenses, dashboard.user, options.planLinkAt)
+            : null;
+          return { dashboardSnapshot: dashboard.snapshot, ...(planLink && { planLink }) };
         } catch (error) {
           console.warn("[repository] dashboard snapshot unavailable after draft confirmation", { draftId, error: error?.message });
-          return null;
+          return { dashboardSnapshot: null };
         }
       };
       try {
@@ -3758,8 +3888,7 @@ export function createRepository(pool, options = {}) {
             `SELECT * FROM expenses WHERE draft_id = $1 ORDER BY id`,
             [draftId]
           );
-          const snapshot = ownsTransaction ? await readDashboardSnapshot() : null;
-          return { expenses: existing.rows, dashboardSnapshot: snapshot, alreadySaved: true };
+          return { expenses: existing.rows, ...await savedContext(existing.rows), alreadySaved: true };
         }
         if (options.expectedVersion != null && options.expectedVersion !== draft.version) {
           throw codedError("Draft changed before confirmation", "draft_version_conflict");
@@ -3839,8 +3968,7 @@ export function createRepository(pool, options = {}) {
         );
         if (ownsTransaction) await client.query("COMMIT");
         releaseOwnedClient();
-        const snapshot = ownsTransaction ? await readDashboardSnapshot() : null;
-        return { expenses: inserted, dashboardSnapshot: snapshot, alreadySaved: false };
+        return { expenses: inserted, ...await savedContext(inserted), alreadySaved: false };
       } catch (error) {
         if (ownsTransaction && !clientReleased) {
           try { await client.query("ROLLBACK"); } catch { /* already rolled back or connection gone */ }
@@ -3963,6 +4091,7 @@ export function createRepository(pool, options = {}) {
         );
         const before = expenseResult.rows[0] ?? null;
         if (!before) throw codedError("Expense not found", "expense_not_found");
+        await assertExpenseNotLinkedToPlan(client, before);
         const item = normalizeExpensePatch(before, patch);
         const spentAt = new Date(item.spent_at);
         if (Number.isNaN(spentAt.getTime()) || spentAt > currentNow) {
@@ -4054,6 +4183,7 @@ export function createRepository(pool, options = {}) {
         const expenseResult = await client.query("SELECT * FROM expenses WHERE id = $1 AND user_id = $2 FOR UPDATE", [expenseId, user.id]);
         const expense = expenseResult.rows[0] ?? null;
         if (!expense) throw codedError("Expense not found", "expense_not_found");
+        await assertExpenseNotLinkedToPlan(client, expense);
         const timeZone = userTimezone(user);
         const month = timeZoneMonthKey(new Date(expense.spent_at), timeZone);
         await lockFinancialMonths(client, user.id, [month]);
@@ -4104,9 +4234,11 @@ export function createRepository(pool, options = {}) {
       if (search && !amountSearch) {
         params.push(`%${search.toLowerCase()}%`);
         const searchParam = `$${params.length}`;
+        params.push(matchingCategorySlugs(search));
         searchSql = `AND (
           lower(description) LIKE ${searchParam}
           OR lower(category_slug) LIKE ${searchParam}
+          OR category_slug = ANY($${params.length}::text[])
           OR EXISTS (SELECT 1 FROM unnest(tags) AS tag WHERE lower(tag) LIKE ${searchParam})
         )`;
       }
@@ -4354,7 +4486,7 @@ export function createRepository(pool, options = {}) {
         ...planned,
         amount_base: moneyAmounts.amountBase
       }, plannedExpenseId, now);
-      const result = await pool.query(
+      const updatePlan = (queryable) => queryable.query(
         `UPDATE planned_expenses
          SET amount = $1,
              currency = $2,
@@ -4387,7 +4519,33 @@ export function createRepository(pool, options = {}) {
           telegramUserId
         ]
       );
-      const row = result.rows[0] ?? null;
+      const client = await pool.connect?.();
+      let row;
+      try {
+        if (client) await client.query("BEGIN");
+        row = (await updatePlan(client ?? pool)).rows[0] ?? null;
+        if (client && row) {
+          // UPDATE holds the same plan lock as Link. A separate read sees any
+          // payment committed while this edit was waiting for that lock.
+          const period = monthKey(now, userTimezone(user));
+          const { rows: linked } = await client.query(
+            `SELECT occurrence_date::text, paid_key FROM planned_expense_payments
+             WHERE planned_expense_id = $1 AND paid_month = $2 AND linked_existing`,
+            [row.id, period]
+          );
+          const dates = plannedOccurrenceDateKeysForPeriod({ ...planned, starts_on: row.starts_on }, period);
+          if (linked.some(payment => !dates.includes(payment.occurrence_date)
+              || plannedPaymentKey(planned, payment.occurrence_date) !== payment.paid_key)) {
+            throw codedError("Undo the linked payment before changing its schedule", "planned_schedule_linked");
+          }
+        }
+        if (client) await client.query("COMMIT");
+      } catch (error) {
+        if (client) await client.query("ROLLBACK");
+        throw error;
+      } finally {
+        client?.release();
+      }
       if (row) await this.recordAppEvent(row.user_id ?? user.id, "planned_expense_updated", { source: "miniapp" });
       return row;
     },
@@ -4475,6 +4633,73 @@ export function createRepository(pool, options = {}) {
         await this.recordAppEvent(response.plannedExpense.user_id, "planned_expense_deleted", { source: "miniapp" });
       }
       return response;
+    },
+
+    async linkExpenseToPlan(telegramUserId, callbackData, now = new Date()) {
+      const ids = parsePlanLink(callbackData);
+      if (!ids) return { status: "unavailable" };
+      const client = await pool.connect();
+      const unavailable = async () => {
+        await client.query("ROLLBACK");
+        return { status: "unavailable" };
+      };
+      try {
+        await client.query("BEGIN");
+        // Use the same owner/plan lock as Pay and Undo before touching the expense.
+        const { rows: [plan] } = await client.query(
+          `SELECT p.*, u.timezone, u.base_currency FROM planned_expenses p
+           JOIN users u ON u.id = p.user_id
+           WHERE p.id = $1 AND u.telegram_user_id = $2 AND p.active FOR UPDATE`,
+          [ids.planId, telegramUserId]
+        );
+        if (!plan) return await unavailable();
+        const { rows: [expense] } = await client.query(
+          "SELECT * FROM expenses WHERE id = $1 AND user_id = $2 FOR UPDATE",
+          [ids.expenseId, plan.user_id]
+        );
+        if (!expense) return await unavailable();
+        const { rows: [existing] } = await client.query(
+          "SELECT planned_expense_id, occurrence_date::text, linked_existing FROM planned_expense_payments WHERE expense_id = $1",
+          [expense.id]
+        );
+        if (existing) {
+          if (!existing.linked_existing || String(existing.planned_expense_id) !== ids.planId) return await unavailable();
+          await client.query("COMMIT");
+          return { status: "already_linked", expense, planId: plan.id, occurrenceDate: existing.occurrence_date };
+        }
+        const plans = await listPlannedExpensesForTelegramUserAt(client, telegramUserId, now);
+        const match = findPlanLink(expense, plans, { id: plan.user_id, timezone: plan.timezone, base_currency: plan.base_currency }, now);
+        if (match?.callbackData !== callbackData) return await unavailable();
+        const { occurrenceDate } = match;
+        const month = occurrenceDate.slice(0, 7);
+        await lockFinancialMonths(client, plan.user_id, [month]);
+        if ((await closedReserveMonths(client, plan.user_id, [month])).size) return await unavailable();
+        const linked = await client.query(
+          `INSERT INTO planned_expense_payments
+             (planned_expense_id, expense_id, paid_month, paid_at, occurrence_date, paid_key, linked_existing)
+           VALUES ($1, $2, $3, $4, $5, $6, true)
+           ON CONFLICT DO NOTHING RETURNING id`,
+          [plan.id, expense.id, month, now, occurrenceDate, plannedPaymentKey(plan, occurrenceDate)]
+        );
+        if (!linked.rows.length) return await unavailable();
+        const { rows: [updated] } = await client.query(
+          `UPDATE expenses SET budget_impact = 'planned', updated_at = now()
+           WHERE id = $1 AND user_id = $2 AND budget_impact = 'regular' RETURNING *`,
+          [expense.id, plan.user_id]
+        );
+        if (!updated) return await unavailable();
+        // A prior-day expense also reduced today's opening balance while the plan was unpaid.
+        if (occurrenceDate < timeZoneDayKey(now, userTimezone(plan))) {
+          await invalidateDailyBudgetSnapshot(client, plan.user_id, now, userTimezone(plan));
+        }
+        await client.query("COMMIT");
+        return { status: "linked", expense: updated, planId: plan.id, occurrenceDate };
+      } catch (error) {
+        await client.query("ROLLBACK");
+        throw error;
+      } finally {
+        client.release();
+      }
     },
 
     async payPlannedExpenseForTelegramUser(plannedExpenseId, telegramUserId, paidAt = new Date(), options = {}) {
@@ -4602,6 +4827,7 @@ export function createRepository(pool, options = {}) {
 
       const client = await pool.connect();
       let undone = false;
+      let expensePreserved = false;
       let userId = null;
       try {
         await client.query("BEGIN");
@@ -4619,7 +4845,7 @@ export function createRepository(pool, options = {}) {
         userId = planned.user_id;
 
         const paymentResult = await client.query(
-          `SELECT id, planned_expense_id, expense_id, occurrence_date::text
+          `SELECT id, planned_expense_id, expense_id, occurrence_date::text, linked_existing
            FROM planned_expense_payments
            WHERE planned_expense_id = $1
              AND occurrence_date = $2::date
@@ -4655,13 +4881,19 @@ export function createRepository(pool, options = {}) {
         );
         if (!deletedPayment.rows[0]) throw codedError("Planned payment is inconsistent", "planned_payment_inconsistent");
 
-        const deletedExpense = await client.query(
-          `DELETE FROM expenses
-           WHERE id = $1 AND user_id = $2
-           RETURNING id`,
+        expensePreserved = payment.linked_existing === true;
+        const changedExpense = await client.query(
+          expensePreserved
+            ? `UPDATE expenses SET budget_impact = 'regular', updated_at = clock_timestamp()
+               WHERE id = $1 AND user_id = $2 AND budget_impact = 'planned' RETURNING id`
+            : `DELETE FROM expenses WHERE id = $1 AND user_id = $2 RETURNING id`,
           [expense.id, planned.user_id]
         );
-        if (!deletedExpense.rows[0]) throw codedError("Planned payment is inconsistent", "planned_payment_inconsistent");
+        if (!changedExpense.rows[0]) throw codedError("Planned payment is inconsistent", "planned_payment_inconsistent");
+        if (expensePreserved && normalizedOccurrenceDate < timeZoneDayKey(now, userTimezone(planned))
+          && expenseMonth === timeZoneMonthKey(now, userTimezone(planned))) {
+          await invalidateDailyBudgetSnapshot(client, userId, now, userTimezone(planned));
+        }
         await client.query("COMMIT");
         undone = true;
       } catch (error) {
@@ -4678,7 +4910,7 @@ export function createRepository(pool, options = {}) {
           console.warn("[repository] planned payment undo event failed after commit", { message: error?.message });
         }
       }
-      return { status: "undone", occurrenceDate: normalizedOccurrenceDate };
+      return { status: "undone", occurrenceDate: normalizedOccurrenceDate, ...(expensePreserved && { expensePreserved }) };
     },
 
     async totals(userId, now = new Date(), timeZone = null) {
@@ -4960,7 +5192,7 @@ async function dashboardAnalytics(pool, user, topCategories, snapshot, now, time
 async function largestExpenseForPeriod(pool, userId, period, now, user, timeZone = userTimezone(user)) {
   const bounds = localPeriodBounds(now, period, timeZone);
   const result = await pool.query(
-    `SELECT id, amount_original, currency_original, amount_base, converted_amounts,
+    `SELECT id, amount_original, currency_original, amount_base, converted_amounts, budget_impact,
             description, category_slug, tags, spent_at
      FROM expenses
      WHERE user_id = $1 AND spent_at >= $2 AND spent_at < $3
@@ -5173,6 +5405,15 @@ function sameExpenseFinancialInputs(left, right) {
     && String(left.budget_impact) === String(right.budget_impact);
 }
 
+async function assertExpenseNotLinkedToPlan(client, expense) {
+  if (expense.budget_impact !== "planned") return;
+  const result = await client.query(
+    "SELECT 1 FROM planned_expense_payments WHERE expense_id = $1 AND linked_existing",
+    [expense.id]
+  );
+  if (result.rows.length) throw codedError("Undo the planned payment first", "expense_linked_to_plan");
+}
+
 async function lockFinancialMonths(client, userId, monthKeys, timing = null) {
   for (const monthKey of [...new Set(monthKeys.filter(Boolean))].sort()) {
     await measureStartupPhase(timing, "financial_month_lock", () => client.query(
@@ -5277,6 +5518,32 @@ async function monthBaselineTotal(pool, userId, now, timeZone = "Asia/Bangkok") 
     [userId, monthKey(now, timeZone)]
   );
   return Number(result.rows[0]?.total ?? 0);
+}
+
+async function homeDailyBeforeTrip(pool, trip, startDate, timeZone) {
+  const before = (days) => new Date(Date.parse(startDate) - days * 86_400_000).toISOString().slice(0, 10);
+  const { start, end } = localDateRangeBounds(before(7), before(1), timeZone);
+  if (!trip.created_at || trip.created_at > start) return null;
+  // Do not treat gaps in tracking or an earlier trip as zero-spend days at home.
+  const { rows: [home] } = await pool.query(
+    `WITH spending AS (
+       SELECT amount_base, base_currency, (spent_at AT TIME ZONE $4)::date AS day
+       FROM expenses WHERE user_id = $1 AND spent_at >= $2 AND spent_at < $3
+     ), tracked AS (
+       SELECT day FROM spending
+       UNION
+       SELECT local_date FROM no_spending_marks
+       WHERE user_id = $1 AND timezone_used = $4 AND local_date >= $6::date AND local_date < $7::date
+     )
+     SELECT SUM(amount_base) AS total FROM spending
+     HAVING BOOL_AND(base_currency = $5) AND (SELECT COUNT(*) FROM tracked) = 7
+       AND NOT EXISTS (
+         SELECT 1 FROM travel_periods WHERE user_id = $1
+         AND (started_at IS NULL OR started_at < $3) AND (ended_at IS NULL OR ended_at > $2)
+       )`,
+    [trip.id, start, end, timeZone, trip.base_currency, before(7), startDate]
+  );
+  return Number(home?.total) > 0 ? roundMoney(Number(home.total) / 7) : null;
 }
 
 async function reportExpensesForPeriod(pool, user, bounds, timeZone) {
@@ -5495,7 +5762,7 @@ async function listPlannedExpensesForTelegramUserAt(pool, telegramUserId, now, p
                 FILTER (WHERE pep.occurrence_date IS NOT NULL) AS paid_occurrence_dates,
               COALESCE(jsonb_object_agg(
                 pep.occurrence_date::text,
-                jsonb_build_object('expense_id', pep.expense_id, 'paid_at', pep.paid_at)
+                jsonb_build_object('expense_id', pep.expense_id, 'paid_at', pep.paid_at, 'linked_existing', pep.linked_existing)
               ) FILTER (WHERE pep.occurrence_date IS NOT NULL), '{}'::jsonb) AS paid_occurrences
        FROM planned_expense_payments pep
        JOIN planned_expenses pe ON pe.id = pep.planned_expense_id

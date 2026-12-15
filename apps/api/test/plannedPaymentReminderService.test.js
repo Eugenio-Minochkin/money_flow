@@ -200,6 +200,103 @@ test("snoozed and due-today occurrences of one twice-monthly plan are sent separ
   assert.match(sent[1].text, /Payment planned for today/);
 });
 
+test("opted-in preview uses tomorrow's local date across New Year and leaves the due card actionable", async () => {
+  const { createPlannedPaymentReminderService } = await import("../src/plannedPaymentReminderService.js");
+  const plan = candidate({
+    planned_reminder_ahead: true, timezone: "America/New_York", due_day: 1, description: "<Rent & tax>"
+  });
+  const repository = fakeRepository([plan]);
+  const sent = [];
+  let current = "2027-01-01T01:59:00Z";
+  const options = {
+    repository,
+    sendMessage: async (message) => sent.push(message),
+    now: () => new Date(current)
+  };
+  const service = createPlannedPaymentReminderService({ ...options, globalEnabled: true });
+  assert.equal((await service.runOnce()).sent, 0);
+  current = "2027-01-01T02:00:00Z";
+  assert.equal((await createPlannedPaymentReminderService(options).runOnce()).sent, 0);
+  assert.equal((await service.runOnce()).sent, 1);
+  assert.equal((await service.runOnce()).sent, 0);
+  assert.match(sent[0].text, /tomorrow/);
+  assert.match(sent[0].text, /&lt;Rent &amp; tax&gt;/);
+  assert.doesNotMatch(sent[0].text, /today|paid/i);
+  assert.equal(sent[0].replyMarkup, undefined);
+  assert.equal(repository.messages.length, 0);
+  assert.equal(await repository.hasDailyReminderDelivery(1, "2026-12-31", "planned_payment"), true);
+
+  plan.reminder_states = [{ status: "active", occurrence_date: "2027-01-01", ahead_sent_local_date: "2026-12-31" }];
+  current = "2027-01-02T02:00:00Z";
+  assert.equal((await service.runOnce()).sent, 1);
+  assert.equal((await service.runOnce()).sent, 0);
+  assert.match(sent[1].text, /Payment planned for today/);
+  assert.match(JSON.stringify(sent[1].replyMarkup), /20270101/);
+  assert.equal(repository.messages.length, 1);
+});
+
+test("preview excludes paid, inactive, opted-out, not started and already notified occurrences", async () => {
+  const { createPlannedPaymentReminderService } = await import("../src/plannedPaymentReminderService.js");
+  const state = { occurrence_date: "2026-02-28", status: "active" };
+  const plans = [
+    { planned_reminder_ahead: false },
+    { planned_reminder_ahead: undefined },
+    { active: false },
+    { paid_occurrence_dates: ["2026-02-28"] },
+    { starts_on: "2026-03-01" },
+    { reminder_states: [{ ...state, ahead_sent_local_date: "2026-02-27" }] },
+    { reminder_states: [{ ...state, status: "paid" }] },
+    { reminder_states: [{ ...state, status: "disabled" }] },
+    { reminder_states: [{ ...state, last_sent_local_date: "2026-02-28" }] },
+    { reminder_states: [{ ...state, next_reminder_local_date: "2026-03-01" }] },
+    { interface_language: "ru", description: "Курс", due_days: [30, 31] }
+  ].map((item, index) => candidate({ id: index + 1, due_day: 31, planned_reminder_ahead: true, ...item }));
+  const sent = [];
+  const service = createPlannedPaymentReminderService({
+    repository: fakeRepository(plans),
+    sendMessage: async (message) => sent.push(message),
+    globalEnabled: true,
+    now: () => new Date("2026-02-27T14:00:00Z")
+  });
+  assert.equal((await service.runOnce()).sent, 1);
+  assert.match(sent[0].text, /завтра/i);
+  assert.match(sent[0].text, /Курс/);
+  assert.doesNotMatch(sent[0].text, /оплатили/i);
+  assert.equal(sent[0].replyMarkup, undefined);
+});
+
+test("preview retries a failed send independently of a snoozed occurrence of the same plan", async () => {
+  const { createPlannedPaymentReminderService } = await import("../src/plannedPaymentReminderService.js");
+  const repository = fakeRepository([candidate({
+    due_days: [26, 28],
+    planned_reminder_ahead: true,
+    reminder_states: [{
+      occurrence_date: "2026-07-26", next_reminder_local_date: "2026-07-27",
+      last_sent_local_date: "2026-07-26", status: "active"
+    }]
+  })]);
+  const sent = [];
+  const service = createPlannedPaymentReminderService({
+    repository,
+    sendMessage: async (message) => {
+      sent.push(message);
+      if (sent.length === 2) throw new Error("temporary Telegram failure");
+    },
+    globalEnabled: true,
+    now: () => new Date("2026-07-27T14:00:00Z")
+  });
+  const first = await service.runOnce();
+  assert.equal(first.sent, 1);
+  assert.equal(first.failed, 1);
+  assert.equal(repository.releaseCalls[0].ahead, true);
+  assert.equal(repository.releaseCalls[0].occurrenceDate, "2026-07-28");
+  assert.equal((await service.runOnce()).sent, 1);
+  assert.equal((await service.runOnce()).sent, 0);
+  assert.match(sent[0].text, /You asked to be reminded/);
+  assert.match(sent[2].text, /tomorrow/);
+  assert.equal(repository.messages.length, 1);
+});
+
 test("Russian and English reminder terminology is explicit", async () => {
   const { formatPlannedPaymentReminder } = await import("../src/plannedPaymentReminderService.js");
   const ru = formatPlannedPaymentReminder(candidate({ interface_language: "ru" }), "ru");

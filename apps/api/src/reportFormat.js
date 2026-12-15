@@ -1,6 +1,49 @@
 import { MONTHLY_BUDGET_HIGH_USAGE_MIN_PCT } from "./reportAnalytics.js";
+import { categoryLabel } from "../../../packages/shared/src/categories.js";
 
 const ZERO_DECIMAL_DISPLAY_CURRENCIES = new Set(["THB", "RUB", "IDR", "BYN"]);
+
+export function formatTravelSummary(summary) {
+  const { startedAt, endedAt, timeZone, currency, language, categories, total, days, homeDaily } = summary;
+  const en = language === "en";
+  const date = new Intl.DateTimeFormat(en ? "en-US" : "ru-RU", {
+    timeZone, year: "numeric", month: "short", day: "numeric", hour: "2-digit", minute: "2-digit", hourCycle: "h23"
+  });
+  if (!startedAt) {
+    return en
+      ? "Trip ended. The start time was not recorded for this trip. Summaries will be available from your next trip."
+      : "Поездка завершена. Время начала этой поездки не сохранилось. Итоги появятся со следующей поездки.";
+  }
+  const lines = [
+    en ? "✈️ <b>Trip summary</b>" : "✈️ <b>Итоги поездки</b>",
+    `${date.format(startedAt)} — ${date.format(endedAt)}`,
+    timeZone, ""
+  ];
+  if (summary.mixedBase) {
+    lines.push(en
+      ? "Expenses use different budget currencies, so a combined total is unavailable."
+      : "Расходы учтены в разных валютах бюджета. Общую сумму посчитать не удалось.");
+  } else if (!categories.length) {
+    lines.push(en ? "No expenses recorded during this trip." : "За время поездки нет записанных расходов.");
+  } else {
+    const money = (value) => formatReportMoney(value, currency, language);
+    lines.push(
+      `${en ? "Recorded spending" : "Записано расходов"} — <b>${money(total)}</b>`,
+      `${en ? "Days including partial days" : "Дней с учётом неполных"} — ${days}`,
+      `${en ? "Daily average" : "В среднем за день"} — ${money(total / days)}`
+    );
+    if (homeDaily != null) {
+      lines.push(en
+        ? `Daily average in the 7 days before the trip — ${money(homeDaily)}`
+        : `До поездки за предыдущие 7 дней — в среднем ${money(homeDaily)} в день`);
+    }
+    lines.push("", en ? "<b>By category</b>" : "<b>По категориям</b>");
+    for (const item of categories) {
+      lines.push(`${escapeHtml(categoryLabel(item.category_slug, language))} — ${money(item.total)}`);
+    }
+  }
+  return lines.join("\n");
+}
 
 export function formatWeeklyReport(report, options = {}) {
   const language = normalizeLanguage(options.language);
@@ -34,7 +77,7 @@ export function formatWeeklyReport(report, options = {}) {
 
   pushOptional(lines, formatWeeklyTopCategories(report.topCategories, report.topTwoCategoryShare, currency, language));
   pushOptional(lines, formatLargestExpenses(report.largestExpenses, currency, language));
-  pushOptional(lines, formatWhatChanged(report.changes, currency, language));
+  if (comparison.available) pushOptional(lines, formatWhatChanged(report.changes, currency, language));
   pushOptional(lines, formatNeedsAttention(report.needsAttention, currency, language));
   if (report.takeaway) {
     pushOptional(lines, `${labels.takeawayHeading}\n${escapeHtml(report.takeaway)}`);

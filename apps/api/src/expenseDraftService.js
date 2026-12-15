@@ -1,4 +1,5 @@
 import { normalizeVoiceMoneyTranscript } from "./voiceMoneyNormalization.js";
+import { isPurchaseQuestion } from "./purchasePreview.js";
 import { normalizeCurrency } from "../../../packages/shared/src/currencies.js";
 
 export function expenseInputCurrency(user) {
@@ -6,9 +7,9 @@ export function expenseInputCurrency(user) {
 }
 
 export class ExpenseTextNotRecognizedError extends Error {
-  constructor() {
-    super("amount_not_found");
-    this.code = "amount_not_found";
+  constructor(code = "amount_not_found") {
+    super(code);
+    this.code = code;
   }
 }
 
@@ -44,10 +45,11 @@ export async function createShortcutExpenseDraft({ user, tokenId, clientRequestI
   try { return await operation; } finally { shortcutInFlight.delete(key); }
 }
 
-export async function createMiniAppQuickCaptureDraft({ user, clientRequestId, text, expenseParser, repository }) {
+export async function createMiniAppQuickCaptureDraft(options) {
+  const { user, clientRequestId } = options;
   const key = `${user.id}:${clientRequestId}`;
   if (miniAppQuickCaptureInFlight.has(key)) return miniAppQuickCaptureInFlight.get(key);
-  const operation = createMiniAppQuickCaptureDraftOnce({ user, clientRequestId, text, expenseParser, repository });
+  const operation = createMiniAppQuickCaptureDraftOnce(options);
   miniAppQuickCaptureInFlight.set(key, operation);
   try { return await operation; } finally { miniAppQuickCaptureInFlight.delete(key); }
 }
@@ -125,7 +127,7 @@ function throwIfAborted(signal) {
   throw signal.reason instanceof Error ? signal.reason : new Error("Telegram job aborted");
 }
 
-async function createMiniAppQuickCaptureDraftOnce({ user, clientRequestId, text, expenseParser, repository }) {
+async function createMiniAppQuickCaptureDraftOnce({ user, clientRequestId, text, repeatExpenseId, expenseParser, repository }) {
   const claim = await repository.claimMiniAppQuickCaptureRequest(user.id, clientRequestId);
   if (!claim) return null;
   if (claim.state === "completed") return { draft: claim.draft, replayed: true };
@@ -136,9 +138,22 @@ async function createMiniAppQuickCaptureDraftOnce({ user, clientRequestId, text,
   }
   let result;
   try {
-    const items = await parseExpenseItems({ user, text, expenseParser, parserOptions: {
-      requestKey: `miniapp:${user.id}:${clientRequestId}`
-    } });
+    let items;
+    if (repeatExpenseId != null) {
+      const expense = /^[1-9]\d{0,17}$/.test(String(repeatExpenseId))
+        ? await repository.getExpenseForTelegramUser(String(repeatExpenseId), user.telegram_user_id) : null;
+      if (!expense || expense.budget_impact === "planned") throw new ExpenseTextNotRecognizedError("expense_unavailable");
+      text = expense.description;
+      items = [{
+        amount: Number(expense.amount_original), currency: expense.currency_original, description: expense.description,
+        category_slug: expense.category_slug, category_source: "user", tags: expense.tags ?? [],
+        spent_at: new Date().toISOString(), budget_impact: expense.budget_impact ?? "regular", needs_review: true
+      }];
+    } else {
+      items = await parseExpenseItems({ user, text, expenseParser, parserOptions: {
+        requestKey: `miniapp:${user.id}:${clientRequestId}`
+      } });
+    }
     result = await repository.completeMiniAppQuickCaptureRequest({ userId: user.id, clientRequestId, claimVersion: claim.claimVersion, sourceText: text, items });
   } catch (error) {
     await repository.releaseMiniAppQuickCaptureRequest(user.id, clientRequestId, claim.claimVersion);
@@ -174,6 +189,7 @@ async function createShortcutExpenseDraftOnce({ user, tokenId, clientRequestId, 
 }
 
 async function parseExpenseItems({ user, text, expenseParser, parserOptions = {} }) {
+  if (isPurchaseQuestion(text)) throw new ExpenseTextNotRecognizedError("purchase_preview_only");
   const parsed = await expenseParser.parse(text, {
     userId: user.id,
     defaultCurrency: expenseInputCurrency(user),

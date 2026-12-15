@@ -1,3 +1,23 @@
+import { CATEGORIES, categoryLabel } from "../../../packages/shared/src/categories.js";
+
+// Some short English labels in the Mini App differ from the Telegram labels.
+const categoryAliases = {
+  food_cafe: "Food & cafe",
+  transport: "Bike / transport",
+  health: "Body / health",
+  sport_activities: "Sport / activities",
+  subscriptions: "Subscriptions / phone",
+  gifts_help: "Gifts / help"
+};
+
+export function matchingCategorySlugs(search) {
+  const needle = String(search ?? "").trim().toLowerCase();
+  if (!needle) return [];
+  return CATEGORIES.filter(({ slug, name }) =>
+    [name, categoryLabel(slug, "en"), categoryAliases[slug]].some(label => label?.toLowerCase().includes(needle))
+  ).map(({ slug }) => slug);
+}
+
 const CURRENCY_SYMBOLS = new Map([
   ["$", "USD"],
   ["€", "EUR"],
@@ -20,7 +40,7 @@ export function parseAmountSearch(query) {
 
 export function matchesExpenseSearch(expense, query) {
   const amountSearch = parseAmountSearch(query);
-  if (!amountSearch) return matchesText(expense, query);
+  if (!amountSearch) return matchesText(expense, query) || matchingCategorySlugs(query).includes(expense.category_slug);
   if (matchesText(expense, query)) return true;
   const candidates = [
     [expense.amount_original, expense.currency_original],

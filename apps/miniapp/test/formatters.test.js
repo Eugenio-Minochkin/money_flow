@@ -16,6 +16,9 @@ import {
 } from "../src/formatters.js";
 
 test("formats base and display money", () => {
+  assert.equal(moneyDisplay(120, "THB"), "");
+  assert.equal(moneyDisplay(120, "THB", "INR"), "120 THB");
+  assert.equal(moneyDisplay(10, "USD", "USD"), "");
   assert.equal(normalizeSpaces(moneyBase(15269.99)), "15 270 THB");
   assert.equal(normalizeSpaces(moneyBase(14000, "IDR")), "14 000 IDR");
   assert.equal(moneyDisplay(69.44, "USD"), "~$69,44");
