@@ -229,7 +229,7 @@ const reportScheduler = createReportScheduler({
   logger: console,
   adminAlertService
 });
-function createBot(telegramClient) {
+function createBot(telegramClient, { awaitQueuedJobs = false } = {}) {
   return createTelegramBot({
     repository,
     expenseParser,
@@ -244,7 +244,7 @@ function createBot(telegramClient) {
     adminAlertService,
     expenseExportService,
     telegramClient,
-    awaitQueuedJobs: false,
+    awaitQueuedJobs,
     telegramJobQueueOptions: {
       globalConcurrency: config.telegramJobGlobalConcurrency,
       userQueueLimit: config.telegramJobUserQueueLimit,
@@ -305,8 +305,8 @@ const server = createServer(async (req, res) => {
   }
 });
 
-server.listen(config.port, () => {
-  console.log(`Money Flow API listening on http://localhost:${config.port}`);
+server.listen(config.port, config.listenHost, () => {
+  console.log(`Money Flow API listening on http://${config.listenHost ?? "localhost"}:${config.port}`);
 });
 
 function startDailyReminderScheduler() {

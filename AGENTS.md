@@ -7,11 +7,17 @@ Keep changes focused on helping one user understand day-to-day money movement wi
 
 - Treat `master` and production as protected. Do not push directly to `master`, merge your own PR, deploy, roll back, SSH into production, or run production commands unless the user explicitly asks for that exact action in the current task.
 - Make code and documentation changes on a short-lived branch, open a GitHub PR into `master`, and send the user the PR link for review. Stop after opening or updating the PR unless the user explicitly asks to merge or deploy.
-- Opening or updating a draft PR is the required completion step for code/documentation changes and does not require separate approval. Only merge, deploy, production access, and database writes require explicit approval.
+- Open or update a draft PR by default. If the user restricts push or publication, keep the result on the task branch, report the commit and checks, and stop before publishing. A push to `master` (including a merge) can deploy after CI. A manual Actions run can deploy too.
 - Classify the task as DIRECT, STANDARD, or DEEP before choosing a workflow. Use the least heavy process that reliably addresses the task; do not turn a local change into a broader project. If an existing approved plan under `docs/superpowers/plans/` is directly applicable, follow it and keep its status honest.
 - Ask clarifying questions when requirements are ambiguous, especially around product behavior, budgets, currencies, planned payments, reserve, onboarding, reminders, Telegram UX, release notes, security, migrations, database writes, or production operations. If progress is still safe without an answer, document assumptions in the PR.
 - Keep the scope narrow. Do not include drive-by refactors, dependency upgrades, formatting churn, or unrelated fixes without asking first.
 - Before editing, inspect the relevant code, tests, and docs. Do not guess paths or rewrite flows from memory.
+
+## Remote Development
+
+- Start with [the remote guide](docs/REMOTE_DEVELOPMENT.md) for setup, architecture, acceptance and handoff. Use the checked-out repository as context. No local chat history, private MCP, production access or real user data is needed.
+- Use Node.js from `.nvmrc` and `npm ci` in a clean checkout. For focused tests use `node --test <file>`. On prepared Debian/Ubuntu, `npm run test:remote` runs the unit, calendar, browser and disposable SQL suites. Report any omitted checks.
+- Use `npm run dev:remote` for a fresh synthetic demo on `http://127.0.0.1:3000/dev`. Never expose it publicly. Never copy a local `.env`, SSH keys, database dumps or exports into a task. Do not point `dev:reset` or integration tests at an existing database.
 
 ## Task Complexity Routing
 
@@ -25,7 +31,7 @@ Keep changes focused on helping one user understand day-to-day money movement wi
 
 ## Start-Of-Task Git Hygiene
 
-- Before changing files, fetch and sync from `origin/master`.
+- Before changing files, check `git status -sb` and fetch and sync from `origin/master`. In a fresh managed checkout without a Git remote, verify the clean base SHA against GitHub's current `master` via the connector before branching. If it cannot be verified, stop and report the missing access.
 - If working on `master`, run `git pull --ff-only origin master` before creating a task branch.
 - Create task branches only from updated `master` / `origin/master`, not from stale local history.
 - Verify that repository instruction files such as `AGENTS.md` and required docs such as `docs/superpowers/` exist locally before editing.

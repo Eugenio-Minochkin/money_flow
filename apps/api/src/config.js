@@ -50,6 +50,7 @@ export function buildConfig(env) {
     : env.PLANNED_PAYMENT_REMINDER_GLOBAL_ENABLED === "true";
   return {
     nodeEnv,
+    listenHost: nodeEnv === "test" ? "127.0.0.1" : undefined,
     port: Number(env.PORT ?? 3000),
     databaseUrl: env.DATABASE_URL,
     databaseConnectionTimeoutMs: parseStrictPositiveInteger(env.DB_CONNECTION_TIMEOUT_MS, DEFAULT_DB_CONNECTION_TIMEOUT_MS, "DB_CONNECTION_TIMEOUT_MS", MAX_TIMER_DELAY_MS),

@@ -11,7 +11,7 @@ let dist;
 test.before(async () => {
   dist = await mkdtemp(join(tmpdir(), "money-flow-browser-"));
   execFileSync(process.execPath, ["apps/miniapp/build.mjs", "--outdir", dist]);
-  browser = await chromium.launch({ channel: "chrome" });
+  browser = await chromium.launch(process.env.MONEY_FLOW_BROWSER === "chromium" ? {} : { channel: "chrome" });
 });
 test.after(async () => {
   await browser?.close();

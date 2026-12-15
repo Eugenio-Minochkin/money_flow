@@ -84,7 +84,7 @@ export function buildFakeCallbackUpdate({ telegramUserId = DEMO_TELEGRAM_USER_ID
 
 export async function processDevTelegramUpdate({ createBot, payload }) {
   const telegramClient = createCapturedTelegramClient();
-  const bot = createBot(telegramClient);
+  const bot = createBot(telegramClient, { awaitQueuedJobs: true });
   const update = payload.type === "callback" || payload.callbackData
     ? buildFakeCallbackUpdate({
         telegramUserId: payload.telegramUserId,

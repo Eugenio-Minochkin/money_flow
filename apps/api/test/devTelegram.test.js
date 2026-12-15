@@ -2,26 +2,28 @@ import test from "node:test";
 import assert from "node:assert/strict";
 
 import { createTelegramBot } from "../src/telegram.js";
-import { buildFakeCallbackUpdate, buildFakeMessageUpdate, createCapturedTelegramClient } from "../src/devTelegram.js";
+import { buildFakeCallbackUpdate, createCapturedTelegramClient, processDevTelegramUpdate } from "../src/devTelegram.js";
 
-test("fake Telegram message is processed through bot logic and captures reply markup", async () => {
-  const telegramClient = createCapturedTelegramClient();
-  const bot = createTelegramBot({
-    token: "",
-    miniAppUrl: "http://localhost:3000",
-    repository: fakeRepository(),
-    telegramClient
+test("the simulator waits for the saved receipt and buttons before returning a queued expense", async () => {
+  const { messages } = await processDevTelegramUpdate({
+    payload: { text: "coffee 70 baht" },
+    createBot: (telegramClient, options) => createTelegramBot({
+      token: "",
+      miniAppUrl: "http://localhost:3000",
+      repository: fakeRepository(),
+      telegramClient,
+      awaitQueuedJobs: false,
+      ...options
+    })
   });
 
-  await bot.handleUpdate(buildFakeMessageUpdate({ telegramUserId: 100001, text: "coffee 70 baht" }));
-
-  assert.equal(telegramClient.messages.length, 2);
-  assert.equal(telegramClient.messages[0].method, "sendMessage");
-  assert.match(telegramClient.messages[0].text, /Adding expense/i);
-  assert.equal(telegramClient.messages[1].method, "editMessageText");
-  assert.match(telegramClient.messages[1].text, /Saved/i);
-  assert.match(telegramClient.messages[1].text, /70 THB/i);
-  assert.equal(telegramClient.messages[1].replyMarkup.inline_keyboard[0][0].callback_data, "ee:x:91:q:cm");
+  assert.equal(messages.length, 2);
+  assert.equal(messages[0].method, "sendMessage");
+  assert.match(messages[0].text, /Adding expense/i);
+  assert.equal(messages[1].method, "editMessageText");
+  assert.match(messages[1].text, /Saved/i);
+  assert.match(messages[1].text, /70 THB/i);
+  assert.equal(messages[1].replyMarkup.inline_keyboard[0][0].callback_data, "ee:x:91:q:cm");
 });
 
 test("fake callback update is processed through bot logic and captures callback answers", async () => {
