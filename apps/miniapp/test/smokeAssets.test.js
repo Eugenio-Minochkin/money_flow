@@ -126,7 +126,8 @@ test("fullscreen keeps the hero content below Telegram controls and disables ver
   assert.match(app, /const extraTop = Math\.max\(0, desiredTop - contentTop\);/);
   assert.match(app, /WebApp\?\.disableVerticalSwipes\?\.\(\)/);
   assert.match(app, /webApp\.onEvent\?\.\("fullscreenChanged",\s*disableTelegramVerticalSwipes\)/);
-  assert.match(css, /body\s*{[^}]*padding-top:\s*max\([^;]*--tg-content-safe-area-inset-top[^;]*--tg-fullscreen-control-extra-top/s);
+  assert.match(css, /body\s*{[^}]*--safe-top:\s*max\([^;]*--tg-content-safe-area-inset-top[^;]*--tg-fullscreen-control-extra-top/s);
+  assert.match(css, /\.is-fullscreen \.shell::before\s*{[^}]*position:\s*sticky[^}]*height:\s*var\(--safe-top\)[^}]*linear-gradient/s);
   assert.match(css, /\.shell\s*{[^}]*overflow:\s*hidden auto[^}]*overscroll-behavior:\s*none/s);
   assert.match(css, /\.bottom-tabs\s*{[^}]*position:\s*fixed[^}]*bottom:\s*var\(--tabs-bottom\)/s);
 });

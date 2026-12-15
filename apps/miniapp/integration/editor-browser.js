@@ -69,15 +69,32 @@ async function useTelegramInsets(page) {
   }` });
 }
 
-test("mobile scrolling stays inside the app and clear of Telegram and the bottom tabs", async t => {
+test("fullscreen content scrolls under Telegram while actions and bottom tabs stay clear", async t => {
   const page = await openApp(t, { query: "view=settings" });
   await useTelegramInsets(page);
   const nav = page.locator(".bottom-tabs");
   const shell = page.locator(".shell");
   const before = await nav.boundingBox();
   assert.ok(before.y + before.height <= 844 - 34, "tabs overlap the home indicator");
+  const compact = await shell.boundingBox();
+  assert.equal(compact.y, 99);
+  const first = page.locator("#settingsTab > :first-child");
+  const start = (await first.boundingBox()).y;
+  assert.ok(start > 99);
+  await page.evaluate(() => document.body.classList.add("is-fullscreen"));
   const frame = await shell.boundingBox();
-  assert.ok(frame.y >= 99 && frame.y + frame.height <= before.y, "scrolling content overlaps fixed controls");
+  assert.equal(frame.y, 0, "scrolling surface should extend to the top edge");
+  assert.ok(frame.y + frame.height <= before.y);
+  assert.equal((await first.boundingBox()).y, start);
+  await shell.evaluate(el => { el.scrollTop = 83; });
+  assert.equal((await first.boundingBox()).y, start - 83);
+  assert.ok(await shell.evaluate(el => document.elementFromPoint(60, 75) === el),
+    "controls behind Telegram must not receive taps");
+  await page.mouse.move(195, 75);
+  await page.mouse.wheel(0, 50);
+  await page.waitForFunction(() => document.querySelector(".shell").scrollTop > 83);
+  await page.locator("#budgetInput").evaluate(el => el.scrollIntoView({ block: "start" }));
+  assert.ok((await page.locator("#budgetInput").boundingBox()).y >= 99);
   await page.locator("#expenseExportBlock summary").click();
   await shell.evaluate(el => { el.scrollTop = el.scrollHeight; });
   assert.ok(await shell.evaluate(el => el.scrollTop > 0 && el.scrollWidth === el.clientWidth));
@@ -90,6 +107,7 @@ test("mobile scrolling stays inside the app and clear of Telegram and the bottom
   assert.deepEqual(await nav.boundingBox(), before);
 
   const top = (await page.locator("#planTab > :first-child").boundingBox()).y;
+  assert.equal(top, start);
   for (const tab of ["dashboard", "history", "settings"]) {
     await page.locator(`[data-tab="${tab}"]`).click();
     assert.equal((await page.locator(`#${tab}Tab > :first-child`).boundingBox()).y, top, tab);
