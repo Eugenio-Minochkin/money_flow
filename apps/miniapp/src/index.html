@@ -69,6 +69,10 @@
           <div class="hero-metric__facts">
             <div><span id="heroSpentLabel"></span><strong id="heroSpentValue"></strong></div>
             <div><span id="heroMonthLabel"></span><strong id="heroMonthValue"></strong></div>
+            <div id="travelMonth" hidden>
+              <span data-i18n="dashboard.travelMonth">All spending this month</span>
+              <strong id="travelMonthAmount"></strong>
+            </div>
             <div class="hero-metric__progress" aria-hidden="true"><div id="heroProgress"></div></div>
           </div>
           <div class="hero-metric__details" id="heroTooltip" hidden>
@@ -89,12 +93,12 @@
         </section>
 
         <button type="button" class="travel-status hidden" id="travelStatus">
-          <strong id="travelStatusLabel"></strong>
-          <span class="travel-status__month" id="travelMonth">
-            <span data-i18n="dashboard.travelMonth">All spending this month</span>
-            <b id="travelMonthAmount"></b>
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 3 3 10l8 3 3 8 7-18ZM11 13 21 3"/></svg>
+          <span>
+            <strong data-i18n="settings.travelMode">Travel currency</strong>
+            <span id="travelStatusLabel"></span>
           </span>
-          <span aria-hidden="true">›</span>
+          <span class="travel-status__action" data-i18n="dashboard.changeTravel">Change</span>
         </button>
 
         <details class="dashboard-disclosure dashboard-inbox hidden" id="dashboardInboxBlock">
@@ -382,17 +386,18 @@
       </section>
 
       <section id="settingsTab" class="tab-page hidden">
-        <section class="section form-section">
-          <div class="section-heading">
-            <h2 data-i18n="settings.title">Настройки</h2>
-          </div>
+        <div class="settings-layout">
+          <h2 data-i18n="settings.title">Настройки</h2>
           <form class="settings-page" id="settingsForm">
             <section class="settings-section">
-              <h3 class="settings-section-title" data-i18n="settings.sectionBudget">Budget</h3>
+              <h3 class="settings-section-title" data-i18n="settings.sectionBudget">Budget and currencies</h3>
               <div class="settings-card">
-                <label class="settings-row">
+                <label class="settings-row settings-budget">
                   <span data-i18n="settings.monthlyBudget">Monthly budget</span>
-                  <input id="budgetInput" name="monthlyBudgetAmount" type="number" min="1" step="1" inputmode="decimal" />
+                  <span class="settings-budget__amount">
+                    <input id="budgetInput" name="monthlyBudgetAmount" type="number" min="1" step="1" inputmode="decimal" />
+                    <strong id="budgetCurrency"></strong>
+                  </span>
                 </label>
                 <div class="settings-row settings-row--stacked hidden" id="currentMonthBudgetForm">
                   <label>
@@ -404,52 +409,46 @@
                     <button type="button" id="saveCurrentMonthBudgetButton" class="ghost-button" data-i18n="settings.editCurrentMonthBudget">Edit current month budget</button>
                   </div>
                 </div>
-              </div>
-            </section>
-            <section class="settings-section">
-              <h3 class="settings-section-title" data-i18n="settings.sectionCurrencies">Currencies</h3>
-              <div class="settings-card">
-                <p class="settings-hint" data-i18n="settings.currencyHint">Accounting is what expenses are calculated in. Display is what amounts are shown in.</p>
-                <details class="currency-picker" id="travelCurrencyPicker">
-                  <summary class="currency-picker__summary"><span data-i18n="settings.travelMode">Travel mode</span><strong id="travelCurrencySummary"></strong></summary>
-                  <div class="settings-row currency-picker__controls">
-                    <p class="settings-hint" data-i18n="settings.travelHint">Choose a default currency for new expenses in Telegram, Mini App and Siri. Your history and budget stay unchanged.</p>
+                <details class="currency-picker" id="baseCurrencyPicker" name="currencies">
+                  <summary class="currency-picker__summary"><span data-i18n="settings.baseCurrency">Base currency</span><strong id="baseCurrencySummary"></strong></summary>
+                  <div class="currency-picker__controls">
+                    <p class="settings-hint" data-i18n="settings.currencyHint">Your budget and spending limits use this currency.</p>
+                    <input id="baseCurrencySearch" type="search" data-i18n-placeholder="settings.currencySearch" data-i18n-aria-label="settings.currencySearch" autocomplete="off" />
+                    <select id="baseCurrencyInput" name="baseCurrency" data-i18n-aria-label="settings.baseCurrency"></select>
+                  </div>
+                </details>
+                <details class="currency-picker" id="displayCurrencyPicker" name="currencies">
+                  <summary class="currency-picker__summary"><span data-i18n="settings.displayCurrency">Second currency</span><strong id="displayCurrencySummary"></strong></summary>
+                  <div class="currency-picker__controls">
+                    <label class="toggle-setting settings-toggle">
+                      <span id="displayCurrencyFollowsBaseLabel" data-i18n="settings.displayCurrencyFollowsBase">Show only the budget currency</span>
+                      <input id="displayCurrencyFollowsBaseInput" name="displayCurrencyFollowsBase" type="checkbox" />
+                    </label>
+                    <div class="currency-picker__controls" id="customDisplayCurrencyControls">
+                      <p class="settings-hint" data-i18n="settings.displayCurrencyHint">Show an estimate next to the original amount.</p>
+                      <input id="displayCurrencySearch" type="search" data-i18n-placeholder="settings.currencySearch" data-i18n-aria-label="settings.currencySearch" autocomplete="off" />
+                      <select id="displayCurrencyInput" name="displayCurrency" data-i18n-aria-label="settings.displayCurrency"></select>
+                    </div>
+                  </div>
+                </details>
+                <details class="currency-picker" id="travelCurrencyPicker" name="currencies">
+                  <summary class="currency-picker__summary"><span data-i18n="settings.travelMode">Travel currency</span><strong id="travelCurrencySummary"></strong></summary>
+                  <div class="currency-picker__controls">
+                    <p class="settings-hint" id="travelHint"></p>
                     <input id="travelCurrencySearch" type="search" data-i18n-placeholder="settings.travelSearch" data-i18n-aria-label="settings.travelSearch" autocomplete="off" />
                     <select id="travelCurrencyInput" data-i18n-aria-label="settings.travelMode"></select>
                     <button type="button" class="ghost-button hidden" id="endTravelButton" data-i18n="settings.endTravel">End trip</button>
                   </div>
                 </details>
-                <details class="currency-picker" id="baseCurrencyPicker">
-                  <summary class="currency-picker__summary"><span data-i18n="settings.baseCurrency">Base currency</span><strong id="baseCurrencySummary"></strong></summary>
-                  <label class="settings-row currency-picker__controls">
-                    <span data-i18n="settings.baseCurrency">Base currency</span>
-                    <input id="baseCurrencySearch" type="search" placeholder="Search currency" autocomplete="off" />
-                    <select id="baseCurrencyInput" name="baseCurrency"></select>
-                  </label>
-                </details>
-                <label class="toggle-setting settings-toggle">
-                  <span id="displayCurrencyFollowsBaseLabel" data-i18n="settings.displayCurrencyFollowsBase">Same as base currency</span>
-                  <input id="displayCurrencyFollowsBaseInput" name="displayCurrencyFollowsBase" type="checkbox" />
-                </label>
-                <div id="customDisplayCurrencyControls">
-                  <details class="currency-picker" id="displayCurrencyPicker">
-                    <summary class="currency-picker__summary"><span data-i18n="settings.displayCurrency">Display currency</span><strong id="displayCurrencySummary"></strong></summary>
-                    <label class="settings-row currency-picker__controls">
-                      <span data-i18n="settings.displayCurrency">Display currency</span>
-                      <input id="displayCurrencySearch" type="search" placeholder="Search currency" autocomplete="off" />
-                      <select id="displayCurrencyInput" name="displayCurrency"></select>
-                    </label>
-                  </details>
-                </div>
               </div>
             </section>
             <section class="settings-section">
-              <h3 class="settings-section-title" data-i18n="quickAccess.title">⚡ Quick access</h3>
+              <h3 class="settings-section-title" data-i18n="quickAccess.title">Quick access</h3>
               <div class="settings-card" id="quickAccessBlock">
-                <div class="settings-row settings-row--stacked hidden" id="homeScreenBlock">
-                  <strong data-i18n="quickAccess.homeTitle">Add Money Flow to Home Screen</strong>
-                  <button type="button" class="ghost-button" id="addToHomeScreenButton" data-i18n="quickAccess.homeAdd">Add to Home Screen</button>
-                  <p class="settings-hint hidden" id="homeScreenAddedState" data-i18n="quickAccess.homeAdded">✓ Added to Home Screen</p>
+                <div class="settings-row hidden" id="homeScreenBlock">
+                  <span data-i18n="quickAccess.homeTitle">Home Screen icon</span>
+                  <button type="button" class="ghost-button" id="addToHomeScreenButton" data-i18n="quickAccess.homeAdd">Add</button>
+                  <span class="settings-hint hidden" id="homeScreenAddedState" data-i18n="quickAccess.homeAdded">✓ Added</span>
                 </div>
                 <div class="settings-row settings-row--stacked">
                   <button type="button" class="quick-access-entry" id="openShortcutSetupButton">
@@ -491,40 +490,47 @@
                     <option value="dark" data-i18n="settings.themeDark">Dark</option>
                   </select>
                 </label>
-                <label class="settings-row">
-                  <span data-i18n="settings.timezone">Time zone</span>
-                  <div class="timezone-control">
-                    <select id="timezoneInput" name="timezone" class="hidden"></select>
-                    <button type="button" id="timezonePickerButton" class="ghost-button"></button>
-                    <button type="button" id="detectTimezoneButton" class="ghost-button timezone-action" data-i18n="settings.detectTimezone">Detect automatically</button>
+                <div>
+                  <select id="timezoneInput" name="timezone" class="hidden"></select>
+                  <div class="settings-row">
+                    <span id="timezoneLabel" data-i18n="settings.timezone">Time zone</span>
+                    <button type="button" id="timezonePickerButton" aria-labelledby="timezoneLabel timezonePickerButton" aria-expanded="false" aria-controls="timezonePicker"></button>
                   </div>
                   <div id="timezonePicker" class="timezone-picker hidden">
-                    <input id="timezoneSearch" type="search" autocomplete="off" placeholder="Search city or UTC" />
+                    <button type="button" id="detectTimezoneButton" class="ghost-button" data-i18n="settings.detectTimezone">Detect automatically</button>
+                    <input id="timezoneSearch" type="search" autocomplete="off" data-i18n-placeholder="settings.timezoneSearch" data-i18n-aria-label="settings.timezoneSearch" />
                     <div id="timezoneOptions" class="timezone-picker__options" role="listbox"></div>
                   </div>
-                </label>
+                </div>
               </div>
             </section>
             <input id="usdThbRateInput" name="usdThbRate" type="hidden" value="32.65" />
           </form>
 
-          <details class="settings-section settings-details" id="dataPrivacySection">
-            <summary data-i18n="settings.dataPrivacyTitle">Данные и конфиденциальность</summary>
-            <div class="settings-hint settings-data-privacy">
-              <p data-i18n="settings.dataPrivacyStorage">Money Flow хранит финансовые записи и настройки, нужные для работы сервиса.</p>
-              <p data-i18n="settings.dataPrivacyProviders">Текст и голосовые сообщения из Telegram могут передаваться в настроенные внешние сервисы AI и расшифровки, когда это требуется текущей обработкой.</p>
-              <p data-i18n="settings.dataPrivacyAnalytics">Аналитика содержит только технические метаданные: без текста расходов, сумм, токенов и Telegram initData.</p>
-              <p data-i18n="settings.dataPrivacyActions">Сырые секреты и ключи Quick Access не хранятся в PostgreSQL.</p>
+          <section class="settings-section settings-data" id="dataPrivacySection">
+            <h3 class="settings-section-title" data-i18n="settings.dataTitle">Your data</h3>
+            <div class="settings-card">
+              <details id="expenseExportBlock">
+                <summary data-i18n="settings.sectionExport">Export expenses</summary>
+                <div class="settings-export">
+                  <p class="settings-hint" data-i18n="settings.exportHint">CSV придет сообщением в Telegram.</p>
+                  <div class="button-row">
+                    <button type="button" class="ghost-button" data-export-period="month" data-i18n="settings.exportMonth">Текущий месяц</button>
+                    <button type="button" class="ghost-button" data-export-period="all" data-i18n="settings.exportAll">За все время</button>
+                  </div>
+                </div>
+              </details>
+              <details>
+                <summary data-i18n="settings.dataPrivacyTitle">Privacy</summary>
+                <div class="settings-hint settings-data-privacy">
+                  <p data-i18n="settings.dataPrivacyStorage">Money Flow хранит финансовые записи и настройки, нужные для работы сервиса.</p>
+                  <p data-i18n="settings.dataPrivacyProviders">Текст и голосовые сообщения из Telegram могут передаваться в настроенные внешние сервисы AI и расшифровки, когда это требуется текущей обработкой.</p>
+                  <p data-i18n="settings.dataPrivacyAnalytics">Аналитика содержит только технические метаданные: без текста расходов, сумм, токенов и Telegram initData.</p>
+                  <p data-i18n="settings.dataPrivacyActions">Сырые секреты и ключи Quick Access не хранятся в PostgreSQL.</p>
+                </div>
+              </details>
             </div>
-            <div class="settings-export" id="expenseExportBlock">
-              <strong data-i18n="settings.sectionExport">Экспорт данных</strong>
-              <p class="settings-hint" data-i18n="settings.exportHint">CSV придет сообщением в Telegram.</p>
-              <div class="button-row">
-                <button type="button" class="ghost-button" data-export-period="month" data-i18n="settings.exportMonth">Текущий месяц</button>
-                <button type="button" class="ghost-button" data-export-period="all" data-i18n="settings.exportAll">За все время</button>
-              </div>
-            </div>
-          </details>
+          </section>
 
           <details class="settings-section danger-zone" id="deleteAccountSection">
             <summary class="danger-zone__summary">
@@ -559,7 +565,7 @@
             </div>
           </details>
 
-        </section>
+        </div>
       </section>
       </div>
     </main>

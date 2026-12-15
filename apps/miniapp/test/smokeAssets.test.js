@@ -126,10 +126,9 @@ test("fullscreen keeps the hero content below Telegram controls and disables ver
   assert.match(app, /const extraTop = Math\.max\(0, desiredTop - contentTop\);/);
   assert.match(app, /WebApp\?\.disableVerticalSwipes\?\.\(\)/);
   assert.match(app, /webApp\.onEvent\?\.\("fullscreenChanged",\s*disableTelegramVerticalSwipes\)/);
-  assert.match(css, /\.hero-metric__summary\s*{[^}]*min-height:\s*calc\(140px \+ var\(--tg-fullscreen-control-extra-top, 0px\)\)[^}]*padding:\s*calc\(22px \+ var\(--tg-fullscreen-control-extra-top, 0px\)\) 16px 14px/s);
-  assert.match(css, /#historyTab,\s*#planTab,\s*#settingsTab\s*{[^}]*padding-top:\s*var\(--tg-fullscreen-control-extra-top, 0px\)/s);
-  assert.doesNotMatch(css, /#dashboardTab[^}]*padding-top:\s*var\(--tg-fullscreen-control-extra-top/s);
-  assert.match(css, /body\s*{[^}]*overscroll-behavior-y:\s*none/s);
+  assert.match(css, /body\s*{[^}]*padding-top:\s*max\([^;]*--tg-content-safe-area-inset-top[^;]*--tg-fullscreen-control-extra-top/s);
+  assert.match(css, /\.shell\s*{[^}]*overflow:\s*hidden auto[^}]*overscroll-behavior:\s*none/s);
+  assert.match(css, /\.bottom-tabs\s*{[^}]*position:\s*fixed[^}]*bottom:\s*var\(--tabs-bottom\)/s);
 });
 
 test("Mini App keeps the root scrolling surface and Telegram background in theme sync", async () => {
@@ -139,8 +138,8 @@ test("Mini App keeps the root scrolling surface and Telegram background in theme
   assert.match(app, /applyMiniAppTheme\(currentTheme/);
   assert.match(app, /webApp\.onEvent\?\.\("themeChanged",\s*syncMiniAppThemeBackground\)/);
   assert.match(css, /html,\s*body\s*{[^}]*background:\s*var\(--bg\)/s);
-  assert.match(css, /html\s*{[^}]*min-height:\s*100%/s);
-  assert.match(css, /body\s*{[^}]*min-height:\s*100dvh/s);
+  assert.match(css, /html,\s*body\s*{[^}]*overflow:\s*hidden/s);
+  assert.match(css, /body\s*{[^}]*height:\s*100dvh/s);
 });
 
 test("Quick Entry stays visible and busy while recognition is pending", async () => {
@@ -243,7 +242,7 @@ test("interactive tab pager uses transforms without conflicting with forms or sh
 test("hero geometry leaves responsive space before its facts card", async () => {
   const css = await readFile(join(miniAppRoot, "styles.css"), "utf8");
 
-  assert.match(css, /\.hero-metric__summary\s*{[^}]*min-height:\s*calc\(140px \+ var\(--tg-fullscreen-control-extra-top, 0px\)\)/s);
+  assert.match(css, /\.hero-metric__summary\s*{[^}]*min-height:\s*140px/s);
   assert.match(css, /\.hero-metric__facts\s*{[^}]*margin:\s*0 12px/s);
   assert.doesNotMatch(css, /\.hero-metric__facts\s*{[^}]*margin:\s*-\d+px/s);
 });
@@ -352,7 +351,7 @@ test("account deletion is collapsed by default and resets when closed", async ()
   assert.match(html, /<summary[^>]+class="danger-zone__summary"[^]*data-i18n="settings\.deleteDataTitle"/);
   assert.doesNotMatch(html, /<details[^>]+id="deleteAccountSection"[^>]+open/);
   assert.match(app, /deleteAccountSection\?\.addEventListener\("toggle"[^]*setDeleteAccountStage\("start"\)/);
-  assert.match(css, /\.danger-zone\s*{[^}]*margin:\s*18px 16px 0/s);
+  assert.match(css, /\.settings-layout,\s*\.settings-page\s*{[^}]*gap:\s*18px/s);
   assert.doesNotMatch(css, /\.danger-zone\s*{[^}]*margin[^;]*118px/s);
 });
 
@@ -649,7 +648,7 @@ test("dashboard cards match the rounded reference layout with stateful progress 
 test("dashboard uses compact iPhone card sizing", async () => {
   const css = await readFile(join(miniAppRoot, "styles.css"), "utf8");
 
-  assert.match(css, /@media \(max-width:\s*640px\)\s*{[^}]*\.shell\s*{[^}]*padding:\s*max\(14px, var\(--tg-content-safe-area-inset-top,[^;]+\)\) 16px calc\(96px \+ max\(0px, var\(--tg-content-safe-area-inset-bottom,/s);
+  assert.match(css, /\.shell\s*{[^}]*height:\s*calc\(100% - var\(--tabs-space\)\)/s);
   assert.match(css, /@media \(max-width:\s*640px\)[^]*\.dashboard-card,[^}]*\.dashboard-card__face--back\s*{[^}]*min-height:\s*140px/s);
   assert.match(css, /@media \(max-width:\s*640px\)[^]*\.dashboard-card__face--front\s*{[^}]*gap:\s*5px[^}]*padding:\s*12px/s);
   assert.match(css, /@media \(max-width:\s*640px\)[^]*\.dashboard-card__amount\s*{[^}]*font-size:\s*clamp\(19px,\s*5\.5vw,\s*23px\)/s);
@@ -750,7 +749,7 @@ test("dashboard keeps card tooltips and makes the hero an accessible disclosure"
   assert.doesNotMatch(app, /querySelectorAll\("\.dashboard-card\[data-dashboard-card\]"\)/);
   assert.match(css, /\.dashboard-card__flip-inner\s*{/);
   assert.match(css, /\.hero-metric__ribbon\s*{/);
-  assert.match(css, /\.hero-metric__summary\s*{[^}]*position:\s*relative[^}]*min-height:\s*calc\(140px \+ var\(--tg-fullscreen-control-extra-top, 0px\)\)/s);
+  assert.match(css, /\.hero-metric__summary\s*{[^}]*position:\s*relative[^}]*min-height:\s*140px/s);
   assert.match(css, /\.hero-metric__facts\s*{[^}]*border-radius:\s*14px[^}]*background:\s*color-mix/s);
   assert.match(css, /\.hero-metric__details-toggle\s*{/);
   assert.match(css, /\.hero-metric__details\[hidden\]\s*{\s*display:\s*none/s);
@@ -822,7 +821,7 @@ test("expense and planned edits share one modal without inline scrolling or tab 
   assert.equal(plannedEditHandlers.length, 2);
   plannedEditHandlers.forEach(([handler]) => assert.doesNotMatch(handler, /switchTab\("plan"\)|scrollIntoView/));
 
-  assert.match(css, /body\.edit-modal-open\s*{[^}]*overflow:\s*hidden/s);
+  assert.match(css, /body\.edit-modal-open \.shell[^{]*{[^}]*overflow:\s*hidden/s);
   assert.match(css, /\.edit-modal-backdrop\s*{[^}]*position:\s*fixed[^}]*inset:\s*0/s);
   assert.match(css, /\.edit-modal\s*{[^}]*--edit-modal-safe-top:[^;]*--tg-fullscreen-control-extra-top[^;]*;[^}]*top:\s*calc\(var\(--edit-modal-safe-top\) \+ \(\(100dvh - var\(--edit-modal-safe-top\) - var\(--edit-modal-safe-bottom\)\) \/ 2\)\)[^}]*bottom:\s*auto[^}]*height:\s*auto[^}]*max-height:\s*calc\(100dvh - var\(--edit-modal-safe-top\) - var\(--edit-modal-safe-bottom\)\)[^}]*transform:\s*translateY\(-50%\)[^}]*overflow:\s*hidden/s);
   assert.match(css, /\.edit-modal__body\s*{[^}]*overflow-y:\s*auto[^}]*overscroll-behavior:\s*contain/s);
@@ -1026,9 +1025,9 @@ test("settings are grouped into focused sections with quick access and evening r
   const settingsEnd = html.indexOf("</main>", settingsStart);
   const settingsHtml = html.slice(settingsStart, settingsEnd);
 
-  assert.equal((settingsHtml.match(/class="settings-section"/g) ?? []).length, 5);
+  assert.equal((settingsHtml.match(/class="settings-section"/g) ?? []).length, 4);
   const budgetIndex = settingsHtml.indexOf('data-i18n="settings.sectionBudget"');
-  const currenciesIndex = settingsHtml.indexOf('data-i18n="settings.sectionCurrencies"');
+  const currenciesIndex = settingsHtml.indexOf('id="baseCurrencyPicker"');
   const quickAccessIndex = settingsHtml.indexOf('id="quickAccessBlock"');
   const notificationsIndex = settingsHtml.indexOf('data-i18n="settings.sectionNotifications"');
   const interfaceIndex = settingsHtml.indexOf('data-i18n="settings.sectionInterface"');
@@ -1064,9 +1063,9 @@ test("currency selectors use native option labels without overlay markers", asyn
 
   assert.doesNotMatch(html, /id="baseCurrencyMark"/);
   assert.doesNotMatch(html, /id="displayCurrencyMark"/);
-  assert.match(html, /<details class="currency-picker" id="baseCurrencyPicker"[^]*<summary[^]*<strong id="baseCurrencySummary"[^]*<\/summary>[^]*id="baseCurrencySearch" type="search"[^]*id="baseCurrencyInput" name="baseCurrency"><\/select>/);
-  assert.match(html, /<details class="currency-picker" id="displayCurrencyPicker"[^]*<summary[^]*<strong id="displayCurrencySummary"[^]*<\/summary>[^]*id="displayCurrencySearch" type="search"[^]*id="displayCurrencyInput" name="displayCurrency"><\/select>/);
-  assert.match(app, /currencyOptions\(user\.base_currency/);
+  assert.match(html, /<details class="currency-picker" id="baseCurrencyPicker"[^]*<summary[^]*<strong id="baseCurrencySummary"[^]*<\/summary>[^]*id="baseCurrencySearch" type="search"[^]*id="baseCurrencyInput" name="baseCurrency" data-i18n-aria-label="settings.baseCurrency"><\/select>/);
+  assert.match(html, /<details class="currency-picker" id="displayCurrencyPicker"[^]*<summary[^]*<strong id="displayCurrencySummary"[^]*<\/summary>[^]*id="displayCurrencySearch" type="search"[^]*id="displayCurrencyInput" name="displayCurrency" data-i18n-aria-label="settings.displayCurrency"><\/select>/);
+  assert.match(app, /renderSettingsCurrencies\(user\.base_currency/);
   assert.match(app, /for \(const picker of document\.querySelectorAll\("\.currency-picker"\)\)[^]*picker\.addEventListener\("toggle"[^]*search\.value = ""[^]*updateCurrencyPickerSummaries\(\)/s);
   assert.match(app, /function updateCurrencyPickerSummaries\(\)/);
   assert.doesNotMatch(html, /interfaceLanguageFlag/);

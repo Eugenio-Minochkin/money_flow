@@ -8,7 +8,9 @@ Follow [remote setup](REMOTE_DEVELOPMENT.md) once. On prepared Linux, `npm run t
 
 ## Expense Capture Reliability
 
-With a THB budget and USD display, save a THB purchase, choose INR in Settings → Currencies → Travel mode and try “кофе 200” in Telegram, Quick Capture and Siri. Check explicit USD, THB and IDR, mixed purchases, and review for “рупий”. Verify the full-month USD estimate against stored conversions and the THB fallback. End the trip from the dashboard, reload and check the THB default, existing drafts, earlier purchases and a second user's settings. Simulate a failed save and confirm the picker restores the last saved currency.
+With a THB budget and USD display, save a THB purchase, choose INR in Settings → Budget and currencies → Travel currency and try “кофе 200” in Telegram, Quick Capture and Siri. Check explicit USD, THB and IDR, mixed purchases, and review for “рупий”. Verify the full-month USD estimate in the budget card against stored conversions and the THB fallback. End the trip from the dashboard, reload and check the THB default, existing drafts, earlier purchases and a second user's settings. Simulate a failed save and confirm the picker restores the last saved currency.
+
+In fullscreen Telegram on iPhone, pull down at the top of Plan, scroll Settings to the bottom and swipe between tabs. Check the bottom labels stay above the home indicator and the last row stays reachable. Open a currency search, dismiss the keyboard and check the viewport scale. Verify manual time zone selection after reload, the saved second currency after toggling budget-only display and separate Export and Privacy controls in both themes.
 
 Check “отель 350 индийских рупии”, “кофе триста индонезийских рупий”, “такси ₹80” and a mixed THB/INR/USD message. Bare “рупии” must offer INR and IDR without Smart Save or a model guess. Retry after a simulated provider outage with the same date and verify INR becomes available without restarting the server.
 

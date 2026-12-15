@@ -60,6 +60,91 @@ async function openApp(t, { query = "", device = "America/New_York", profile = "
   return page;
 }
 
+test("mobile scrolling stays inside the app and clear of Telegram and the bottom tabs", async t => {
+  const page = await openApp(t, { query: "view=settings" });
+  await page.addStyleTag({ content: `:root {
+    --tg-content-safe-area-inset-top: 42px;
+    --tg-fullscreen-control-extra-top: 57px !important;
+    --tg-content-safe-area-inset-bottom: 0px;
+    --tg-safe-area-inset-bottom: 34px;
+  }` });
+  const nav = page.locator(".bottom-tabs");
+  const shell = page.locator(".shell");
+  const before = await nav.boundingBox();
+  assert.ok(before.y + before.height <= 844 - 34, "tabs overlap the home indicator");
+  const frame = await shell.boundingBox();
+  assert.ok(frame.y >= 99 && frame.y + frame.height <= before.y, "scrolling content overlaps fixed controls");
+  await page.locator("#expenseExportBlock summary").click();
+  await shell.evaluate(el => { el.scrollTop = el.scrollHeight; });
+  assert.ok(await shell.evaluate(el => el.scrollTop > 0 && el.scrollWidth === el.clientWidth));
+  assert.equal(await page.evaluate(() => window.scrollY), 0);
+  assert.deepEqual(await nav.boundingBox(), before);
+  const last = await page.locator("#deleteAccountSection").boundingBox();
+  assert.ok(last.y + last.height < before.y);
+  await page.locator('[data-tab="plan"]').click();
+  assert.equal(await shell.evaluate(el => el.scrollTop), 0);
+  assert.deepEqual(await nav.boundingBox(), before);
+});
+
+test("currency settings show the budget unit and keep the secondary currency switch with its picker", async t => {
+  const page = await openApp(t, { query: "view=settings" });
+  await page.setViewportSize({ width: 375, height: 812 });
+  assert.match(await page.locator("label:has(#budgetInput)").innerText(), /USD/);
+  const picker = page.locator("#displayCurrencyPicker");
+  await picker.locator("summary").click();
+  assert.equal(await picker.locator("#displayCurrencyFollowsBaseInput").isVisible(), true);
+  assert.equal(await page.locator("#displayCurrencyInput option:checked").innerText(), "USD — US Dollar");
+  await page.locator("#travelCurrencyPicker summary").click();
+  assert.equal(await picker.locator("#displayCurrencyInput").isVisible(), false);
+  assert.equal(await page.locator("#travelCurrencyInput").isVisible(), true);
+  assert.equal(await page.locator("#travelCurrencySearch").evaluate(el => getComputedStyle(el).fontSize), "16px");
+});
+
+test("switching to budget currency only keeps the custom value and restores it if saving fails", async t => {
+  const page = await openApp(t, { query: "view=settings", api: async (path, route) => {
+    if (path === "/api/dashboard") {
+      await route.fulfill({ json: {
+        user: { base_currency: "THB", display_currency: "USD", travel_currency: "INR", interface_language: "en" },
+        snapshot: { baseCurrency: "THB", month: 400, monthlyBudget: 800,
+          display: { currency: "USD", month: 0, monthEstimateAvailable: false } }
+      } });
+    } else if (path === "/api/settings") {
+      await route.fulfill({ status: 500, json: { error: "failed" } });
+    } else return false;
+    return true;
+  } });
+  await page.locator("#displayCurrencyPicker summary").click();
+  const request = page.waitForRequest(req => new URL(req.url()).pathname === "/api/settings");
+  await page.locator("#displayCurrencyFollowsBaseInput").click();
+  const { settings } = (await request).postDataJSON();
+  assert.equal(settings.displayCurrencyFollowsBase, true);
+  assert.equal(settings.displayCurrency, "USD");
+  await page.locator("#displayCurrencyInput").waitFor();
+  assert.equal(await page.locator("#displayCurrencySummary").innerText(), "USD");
+  await page.locator('[data-tab="dashboard"]').click();
+  assert.equal(await page.locator("#travelStatus").isVisible(), true);
+  assert.equal(await page.locator("#travelMonth").isVisible(), false);
+});
+
+test("choosing a time zone sends the selected value and clears the search", async t => {
+  const page = await openApp(t, { query: "view=settings", api: async (path, route) => {
+    if (path !== "/api/settings") return false;
+    await route.fulfill({ json: { user: { base_currency: "USD", display_currency: "USD", timezone: "Europe/Paris" } } });
+    return true;
+  } });
+  const picker = page.locator("#timezonePickerButton");
+  await picker.click();
+  const first = page.locator("#timezoneOptions button").first();
+  assert.ok(await first.evaluate(el => el.scrollHeight <= el.clientHeight), "time zone row clips the region");
+  await page.locator("#timezoneSearch").fill("Paris");
+  const saved = page.waitForRequest(request => new URL(request.url()).pathname === "/api/settings");
+  await page.locator('[data-timezone="Europe/Paris"]').click();
+  assert.equal((await saved).postDataJSON().settings.timezone, "Europe/Paris");
+  assert.match(await picker.innerText(), /Paris/);
+  assert.equal(await picker.getAttribute("aria-expanded"), "false");
+  assert.equal(await page.locator("#timezoneSearch").inputValue(), "");
+});
+
 test("travel mode saves independently, shows the month equivalent and restores a failed change", async t => {
   let travel = null;
   const writes = [];
@@ -94,18 +179,23 @@ test("travel mode saves independently, shows the month equivalent and restores a
   await page.locator('[data-tab="dashboard"]').click();
   const trip = page.locator("#travelStatus");
   await trip.waitFor();
-  assert.match(await trip.innerText(), /INR/);
-  assert.match(await trip.innerText(), /12[,.]50 USD/);
+  assert.match(await trip.innerText(), /без валюты.*INR/i);
+  assert.doesNotMatch(await trip.innerText(), /USD/);
+  const month = page.locator(".hero-metric #travelMonth");
+  assert.match(await month.innerText(), /за весь месяц/i);
+  assert.match(await month.innerText(), /12[,.]50 USD/);
   assert.match(await page.locator("#quickEntryText").getAttribute("placeholder"), /INR/);
   await trip.click();
+  assert.match(await page.locator("#travelHint").innerText(), /200 INR/);
   await select.selectOption("IDR");
   await page.waitForFunction(() => document.querySelector("#travelCurrencyInput").value === "INR");
   assert.equal(await page.locator("#baseCurrencyInput").inputValue(), "THB");
   assert.equal(await page.locator("#displayCurrencyInput").inputValue(), "USD");
   await page.locator("#endTravelButton").click();
-  await page.locator("#travelCurrencySummary").filter({ hasText: "Выключен" }).waitFor();
+  await page.locator("#travelCurrencySummary").filter({ hasText: "Выкл" }).waitFor();
   await page.locator('[data-tab="dashboard"]').click();
   assert.equal(await trip.isVisible(), false);
+  assert.equal(await month.isVisible(), false);
   assert.equal(writes.at(-1)[2].travelCurrency, null);
   assert.doesNotMatch(await page.locator("#quickEntryText").getAttribute("placeholder"), /INR/);
 });
