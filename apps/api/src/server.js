@@ -523,7 +523,7 @@ async function route(req, res) {
       if (!result) return sendJson(res, 404, { error: "user_not_found" });
       return sendJson(res, 200, result);
     } catch (error) {
-      if (error.code === "reserve_exceeds_free_budget") {
+      if (["reserve_exceeds_free_budget", "currency_change_pending"].includes(error.code)) {
         return sendJson(res, 409, { error: error.code });
       }
       throw error;
@@ -903,6 +903,31 @@ async function route(req, res) {
     return sendJson(res, 200, result);
   }
 
+  const currencyChange = url.pathname.match(/^\/api\/settings\/currency-change\/(preview|confirm|cancel)$/);
+  if (req.method === "POST" && currencyChange) {
+    const body = await readJson(req);
+    const auth = apiSecurity.resolveTelegramUserId(req, url, body);
+    if (auth.error) return sendJson(res, 400, { error: auth.error });
+    try {
+      const action = currencyChange[1];
+      const result = action === "preview"
+        ? await repository.previewCurrencyChange(auth.telegramUserId, body.currency)
+        : action === "confirm"
+          ? await repository.confirmCurrencyChange(auth.telegramUserId, { id: body.id, amount: body.amount })
+          : await repository.cancelCurrencyChange(auth.telegramUserId, body.id);
+      if (!result) return sendJson(res, 404, { error: "user_not_found" });
+      return sendJson(res, 200, result);
+    } catch (error) {
+      if (["unsupported_currency", "invalid_currency_budget"].includes(error.code)) {
+        return sendJson(res, 400, { error: error.code });
+      }
+      if (["currency_preview_stale", "currency_change_pending", "reserve_blocks_base_currency_change", "exchange_rate_unavailable"].includes(error.code)) {
+        return sendJson(res, 409, { error: error.code });
+      }
+      throw error;
+    }
+  }
+
   if (req.method === "PATCH" && url.pathname === "/api/settings/travel-currency") {
     const body = await readJson(req);
     const auth = apiSecurity.resolveTelegramUserId(req, url, body);
@@ -932,9 +957,9 @@ async function route(req, res) {
     if (auth.error) return sendJson(res, 400, { error: auth.error });
     let user;
     try {
-      user = await repository.updateMonthlyBudget(auth.telegramUserId, Number(body.monthlyBudgetAmount));
+      user = await repository.updateMonthlyBudget(auth.telegramUserId, Number(body.monthlyBudgetAmount), new Date(), body.baseCurrency);
     } catch (error) {
-      if (error.code === "reserve_conflicts_with_budget_change") {
+      if (["reserve_conflicts_with_budget_change", "currency_preview_stale"].includes(error.code)) {
         return sendJson(res, 409, { error: error.code, details: error.details });
       }
       throw error;

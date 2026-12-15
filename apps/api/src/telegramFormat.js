@@ -208,7 +208,15 @@ function formatSavedExpenseLines(expenses, total, currency, language) {
   });
   if (lines.length === 1) return lines[0];
   const itemLines = lines.map((line, index) => `${index + 1}. ${line}`).join("\n");
-  return `${itemLines}\n<b>${t(language, "total")}:</b> ${formatMoney(total, currency, language)}`;
+  const subtotals = new Map();
+  for (const item of expenses) {
+    const base = item.base_currency ?? currency;
+    subtotals.set(base, (subtotals.get(base) ?? 0) + Number(item.amount_base ?? 0));
+  }
+  const summary = subtotals.size > 1
+    ? [...subtotals].map(([code, value]) => formatMoney(value, code, language)).join(" · ")
+    : formatMoney(total, expenses[0].base_currency ?? currency, language);
+  return `${itemLines}\n<b>${t(language, "total")}:</b> ${summary}`;
 }
 
 function formatRecoveryAdvice(snapshot, language) {

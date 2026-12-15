@@ -52,7 +52,7 @@ test("planned draft confirmation resolves cross-currency FX before BEGIN", async
     },
     release() {}
   };
-  const repo = createRepository({ async connect() { return client; } }, {
+  const repo = createRepository({ query: client.query, async connect() { return client; } }, {
     exchangeRates: { async ratesFor(_date, options) { assert.equal(inTransaction, false); assert.equal(options.signal, controller.signal); return fixedRatesMap(); } }
   });
 
@@ -95,7 +95,7 @@ test("planned draft confirmation rejects a snapshot changed after FX prefetch", 
     },
     release() {}
   };
-  const repo = createRepository({ async connect() { return client; } }, { exchangeRates: { async ratesFor() { return fixedRatesMap(); } } });
+  const repo = createRepository({ query: client.query, async connect() { return client; } }, { exchangeRates: { async ratesFor() { return fixedRatesMap(); } } });
 
   await assert.rejects(() => repo.confirmPlannedDraft(5, 100), error => error?.code === "draft_changed_retry");
   assert.equal(inserted, false);
@@ -1091,7 +1091,7 @@ test("updates user budget and display currency settings", async () => {
           id: 7,
           telegram_user_id: "100",
           monthly_budget_amount: "45000",
-          base_currency: "USD",
+          base_currency: "THB",
           budget_advice_enabled: true,
           daily_entry_reminder_enabled: true
         }]
@@ -1150,7 +1150,6 @@ test("updates user budget and display currency settings", async () => {
     .filter((query) => query.sql.includes("INSERT INTO app_events"))
     .map((query) => [query.params[1], JSON.parse(query.params[2])]);
   assert.deepEqual(events, [
-    ["currency_changed", { currency: "THB", source: "settings" }],
     ["budget_changed", { source: "settings" }]
   ]);
 });
@@ -1205,7 +1204,7 @@ test("updateUserSettings preserves custom display currency while follow-base is 
     const query = String(sql);
     queries.push({ sql: query, params });
     if (query.startsWith("SELECT * FROM users")) {
-      return { rows: [{ id: 7, telegram_user_id: "100", monthly_budget_amount: "45000", base_currency: "THB", display_currency: "USD", display_currency_follows_base: false }] };
+      return { rows: [{ id: 7, telegram_user_id: "100", monthly_budget_amount: "45000", base_currency: "GEL", display_currency: "USD", display_currency_follows_base: false }] };
     }
     return { rows: [{ id: 7, base_currency: params[1], display_currency: params[2], display_currency_follows_base: params[3] }] };
   }));
@@ -1347,7 +1346,7 @@ test("reminder settings save both hour boundaries and opt-out without resetting 
     if (sql.startsWith("UPDATE users")) {
       assert.match(sql, /daily_reminder_hour = COALESCE\(\$13, daily_reminder_hour\)/);
       assert.match(sql, /planned_reminder_ahead = COALESCE\(\$14, planned_reminder_ahead\)/);
-      writes.push([params[8], ...params.slice(11)]);
+      writes.push([params[8], ...params.slice(11, 14)]);
     }
     return { rows: [currentUser] };
   }));
@@ -3880,7 +3879,7 @@ test("lists archived planned expenses with deduplicated same-user payment facts"
   assert.ok(!("user_timezone" in archived[0]));
   assert.ok(!("user_base_currency" in archived[0]));
 
-  const [{ sql, params }] = queries;
+  const { sql, params } = queries.find(query => query.sql.includes("WITH valid_payments"));
   assert.deepEqual(params, [100]);
   assert.match(sql, /SELECT DISTINCT ON \(pep\.planned_expense_id, pep\.paid_key\)/);
   assert.match(sql, /JOIN expenses e ON e\.id = pep\.expense_id AND e\.user_id = source\.user_id/);

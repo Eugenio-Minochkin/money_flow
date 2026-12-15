@@ -143,7 +143,7 @@ This file records stable product and business rules. Read it before changing bud
 
 - Telegram weekly and monthly report messages are snapshots generated at send time.
 - The Mini App remains the live recalculation surface for historical weeks and months.
-- Report core accounting uses one report currency for all formula lines. In this PR the report currency is the user's base currency/current budget currency.
+- Report core accounting uses one report currency for all formula lines. Use the budget currency on the last local day covered by the report, including for comparisons against the previous period.
 - Display currency may appear only as a secondary equivalent line, not inside accounting partitions or category/payment item totals.
 - Report visual partitions must reconcile after currency rounding: rounded total spent equals rounded paid planned plus derived rounded other expenses.
 - Report pace highlights everyday spending first (`regularTotal / days`). The total average including paid planned payments may appear as a secondary line when paid planned payments exist.
@@ -160,7 +160,10 @@ This file records stable product and business rules. Read it before changing bud
 
 ## Currencies And Rounding
 
-- Reject a settings change of budget currency once any expense, non-zero opening balance, plan, top-up, month override or reserve instance exists. Changing only the display or travel currency stays available. Cross-month currency changes and conversions are separate work in #259.
+- After onboarding, ordinary settings saves cannot change the budget currency. Preview a switch for the first day of the next month in the profile timezone. Suggest a conversion of the recurring budget, leaving this month's override and top-ups in place. The user confirms an explicit positive new monthly amount. Only the current owner’s preview can be confirmed. Confirming twice has one effect. The owner can cancel until the month starts.
+- The preview fixes the exchange rate. Missing pair coverage blocks the switch. Keep the payment amount, currency and recurrence. Convert the plan estimate and any manual weekly limit with the fixed rate, using the original payment amount directly if already in the new currency. Recompute automatic limits from the new budget. An active reserve or active recurring template blocks scheduling. Cancel a pending switch before enabling a reserve.
+- Apply a due change once under the user lock, saving the expired budget terms and previous plan estimates. No scheduled job, new exchange request, expense rewrite or snapshot reset is needed. A switch preserves the trip, input currency and display preference, including the saved secondary currency when following the base.
+- Use each purchase’s local month for conversion on save and financial edits, including moves between months and drafts saved later. For a multi-month comparison convert each stored base amount into the final period currency at the saved switch rate, rounding per purchase. Keep day totals and single-currency history selections in their own units. A mixed Telegram receipt lists separate subtotals. Only recurring budget revisions recorded from migration 031 onward can be reconstructed in addition to existing monthly overrides.
 
 - `THB`, `RUB`, `IDR`, and `BYN` should be displayed as whole units.
 - `USD`, `EUR`, and `GEL` should preserve cents.

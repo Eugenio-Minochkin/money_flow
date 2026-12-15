@@ -1,3 +1,6 @@
+import {
+  applyDueCurrencyChange, budgetAt, budgetRate, budgetRates, currencyChangeMethods, inReportCurrency, planAt, withLockedUser
+} from "./budgetCurrency.js";
 import { calculateBudgetSnapshot } from "../../../packages/shared/src/budget.js";
 import crypto from "node:crypto";
 import { SUPPORTED_CURRENCY_CODES, fallbackThbRate, isSupportedCurrency, normalizeCurrency } from "../../../packages/shared/src/currencies.js";
@@ -63,6 +66,8 @@ export function createRepository(pool, options = {}) {
   const exchangeRates = options.exchangeRates ?? createExchangeRateProvider({ fetchImpl: null });
 
   return {
+    ...currencyChangeMethods(pool, exchangeRates, currentMonthBudget),
+
     async health() {
       await pool.query("SELECT 1 AS ok");
       return { db: true };
@@ -217,12 +222,12 @@ export function createRepository(pool, options = {}) {
           acquisitionSeenAt
         ]
       );
-      return result.rows[0];
+      return applyDueCurrencyChange(pool, result.rows[0]);
     },
 
-    async getUserByTelegramId(telegramUserId) {
+    async getUserByTelegramId(telegramUserId, now = new Date()) {
       const result = await pool.query("SELECT * FROM users WHERE telegram_user_id = $1", [telegramUserId]);
-      return result.rows[0] ?? null;
+      return applyDueCurrencyChange(pool, result.rows[0] ?? null, now);
     },
 
     async claimExpenseEvidenceImport(userId, chatId, messageId) {
@@ -683,7 +688,7 @@ export function createRepository(pool, options = {}) {
          RETURNING token.id AS token_id, users.*`,
         [tokenHash]
       );
-      return result.rows[0] ?? null;
+      return applyDueCurrencyChange(pool, result.rows[0] ?? null);
     },
 
     async claimMiniAppQuickCaptureRequest(userId, clientRequestId) {
@@ -1195,70 +1200,15 @@ export function createRepository(pool, options = {}) {
     },
 
     async upsertCurrentReserve(telegramUserId, input, now = new Date()) {
-      const user = await this.getUserByTelegramId(telegramUserId);
-      if (!user) return null;
-      const timeZone = normalizeTimeZone(user.timezone).timeZone;
-      const period = timeZoneMonthKey(now, timeZone);
-      const currentBudget = await currentMonthBudget(pool, user, now);
-      const plannedExpenses = await listPlannedExpensesForTelegramUserAt(pool, telegramUserId, now);
-      const plannedAmount = calculatePlannedTotal(plannedExpenses, now);
-      const amount = Number(input.amount);
-      const capacity = validateReserveCapacity({
-        budgetAmount: currentBudget.amount,
-        plannedAmount,
-        reserveAmount: amount
+      await this.getUserByTelegramId(telegramUserId, now);
+      return withLockedUser(pool, telegramUserId, async (client, user) => {
+        if (user.pending_currency_change) throw codedError("Cancel currency change first", "currency_change_pending");
+        return saveCurrentReserve(client, user, input, now);
       });
-      if (!Number.isFinite(amount) || amount <= 0 || !capacity.valid) {
-        throw Object.assign(new Error("reserve_exceeds_free_budget"), {
-          code: "reserve_exceeds_free_budget"
-        });
-      }
-      const title = normalizeReserveTitle(input.title);
-      const reserveResult = await pool.query(
-        `INSERT INTO monthly_reserve_instances (
-           user_id, period, timezone, currency, budget_amount, reserve_amount, title, status, disabled_at, updated_at
-         )
-         VALUES ($1, $2, $3, $4, $5, $6, $7, 'active', NULL, now())
-         ON CONFLICT (user_id, period)
-         DO UPDATE SET timezone = EXCLUDED.timezone,
-                       currency = EXCLUDED.currency,
-                       budget_amount = EXCLUDED.budget_amount,
-                       reserve_amount = EXCLUDED.reserve_amount,
-                       title = EXCLUDED.title,
-                       status = 'active',
-                       disabled_at = NULL,
-                       updated_at = now()
-         WHERE monthly_reserve_instances.status <> 'closed'
-         RETURNING *`,
-        [user.id, period, timeZone, user.base_currency, currentBudget.amount, amount, title]
-      );
-      const reserveRow = reserveResult.rows[0] ?? null;
-      if (!reserveRow) throw Object.assign(new Error("reserve_period_closed"), { code: "reserve_period_closed" });
-
-      let template = null;
-      if (input.scope === "current_and_future" || input.scope === "future") {
-        const templateResult = await pool.query(
-          `INSERT INTO recurring_reserve_templates (
-             user_id, amount, title, currency, is_active, updated_at
-           )
-           VALUES ($1, $2, $3, $4, true, now())
-           ON CONFLICT (user_id)
-           DO UPDATE SET amount = EXCLUDED.amount,
-                         title = EXCLUDED.title,
-                         currency = EXCLUDED.currency,
-                         is_active = true,
-                         updated_at = now()
-           RETURNING *`,
-          [user.id, amount, title, user.base_currency]
-        );
-        template = templateResult.rows[0] ?? null;
-      }
-      await invalidateDailyBudgetSnapshot(pool, user.id, now, resolveUserTimeZone(user));
-      return { reserve: reserveRow, template };
     },
 
     async disableCurrentReserve(telegramUserId, scope = "current", now = new Date()) {
-      const user = await this.getUserByTelegramId(telegramUserId);
+      const user = await this.getUserByTelegramId(telegramUserId, now);
       if (!user) return null;
       const period = timeZoneMonthKey(now, normalizeTimeZone(user.timezone));
       const reserveResult = await pool.query(
@@ -1500,7 +1450,7 @@ export function createRepository(pool, options = {}) {
     },
 
     async setCurrentMonthBudget(telegramUserId, input, now = new Date()) {
-      const user = await this.getUserByTelegramId(telegramUserId);
+      const user = await this.getUserByTelegramId(telegramUserId, now);
       if (!user) return null;
       const amount = Number(input.amount);
       if (!Number.isFinite(amount) || amount <= 0) {
@@ -1945,15 +1895,19 @@ export function createRepository(pool, options = {}) {
       return this.setUserBotBlocked(userId, { blocked: true, source: "telegram_error" });
     },
 
-    async updateMonthlyBudget(telegramUserId, monthlyBudgetAmount, now = new Date()) {
+    async updateMonthlyBudget(telegramUserId, monthlyBudgetAmount, now = new Date(), expectedCurrency = null) {
       const amount = Number(monthlyBudgetAmount);
       if (!Number.isFinite(amount) || amount <= 0) {
         throw new Error("Monthly budget must be positive");
       }
+      let budgetMonth;
       if (typeof pool.connect === "function") {
-        const user = await this.getUserByTelegramId(telegramUserId);
+        const user = await this.getUserByTelegramId(telegramUserId, now);
         if (!user) return null;
-        await assertReserveBudgetCapacity(pool, user, amount, new Date());
+        budgetMonth = monthKey(now, userTimezone(user));
+        if (expectedCurrency && user.base_currency !== expectedCurrency) throw codedError("Currency changed", "currency_preview_stale");
+        expectedCurrency = user.base_currency;
+        await assertReserveBudgetCapacity(pool, user, amount, now);
       }
       const result = await pool.query(
         `WITH existing_user AS MATERIALIZED (
@@ -1962,16 +1916,20 @@ export function createRepository(pool, options = {}) {
            WHERE telegram_user_id = $2
          ), updated AS (
            UPDATE users u
-           SET monthly_budget_amount = $1
+           SET monthly_budget_amount = $1,
+               previous_monthly_budgets = CASE WHEN u.monthly_budget_amount IS DISTINCT FROM $1
+                 THEN jsonb_build_object($4::text, u.monthly_budget_amount) || u.previous_monthly_budgets
+                 ELSE u.previous_monthly_budgets END
            FROM existing_user existing
-           WHERE u.id = existing.id
+           WHERE u.id = existing.id AND ($3::text IS NULL OR u.base_currency = $3)
            RETURNING u.*, existing.monthly_budget_amount IS DISTINCT FROM $1 AS budget_changed
          )
          SELECT * FROM updated`,
-        [amount, telegramUserId]
+        [amount, telegramUserId, expectedCurrency, budgetMonth]
       );
       const user = result.rows[0] ?? null;
       const budgetChanged = user?.budget_changed !== false;
+      if (!user && expectedCurrency) throw codedError("Currency changed", "currency_preview_stale");
       if (user && budgetChanged) await invalidateDailyBudgetSnapshot(pool, user.id, now, resolveUserTimeZone(user));
       if (user && budgetChanged) await this.recordAppEvent(user.id, "budget_changed", { source: "settings" });
       return user;
@@ -2020,13 +1978,14 @@ export function createRepository(pool, options = {}) {
     },
 
     async getTravelSummary(telegramUserId, periodId) {
-      const { rows: [trip] } = await pool.query(
-        `SELECT u.id, u.created_at, u.timezone, u.base_currency, u.interface_language, p.started_at, p.ended_at
+      const { rows: [profile] } = await pool.query(
+        `SELECT u.id, u.created_at, u.timezone, u.base_currency, u.currency_history, u.pending_currency_change, u.interface_language, p.started_at, p.ended_at
          FROM travel_periods p JOIN users u ON u.id = p.user_id
          WHERE u.telegram_user_id = $1 AND p.id = $2 AND p.ended_at IS NOT NULL`,
         [telegramUserId, periodId]
       );
-      if (!trip) return null;
+      if (!profile) return null;
+      const trip = budgetAt(profile, profile.ended_at);
       const timeZone = userTimezone(trip);
       const summary = {
         startedAt: trip.started_at, endedAt: trip.ended_at, timeZone,
@@ -2034,19 +1993,28 @@ export function createRepository(pool, options = {}) {
       };
       if (!trip.started_at) return summary;
 
+      const params = [trip.id, trip.started_at, trip.ended_at];
+      const amount = periodAmountSql(trip, params);
       const { rows: categories } = await pool.query(
-        `SELECT category_slug, base_currency, SUM(amount_base) AS total
+        `SELECT category_slug, base_currency, SUM(${amount}) AS total
          FROM expenses WHERE user_id = $1 AND spent_at >= $2 AND spent_at < $3
          GROUP BY category_slug, base_currency ORDER BY total DESC, category_slug`,
-        [trip.id, trip.started_at, trip.ended_at]
+        params
       );
-      if (categories.some((row) => row.base_currency !== trip.base_currency)) return { ...summary, mixedBase: true };
+      const rates = budgetRates(trip);
+      if (categories.some(row => !rates[row.base_currency])) return { ...summary, mixedBase: true };
+      const totals = new Map();
+      for (const row of categories) {
+        totals.set(row.category_slug, (totals.get(row.category_slug) ?? 0) + Number(row.total));
+      }
+      const combined = [...totals].map(([category_slug, total]) => ({ category_slug, total }))
+        .sort((a, b) => b.total - a.total);
       const startDate = sharedLocalDateKey(trip.started_at, timeZone);
       const endDate = sharedLocalDateKey(new Date(trip.ended_at.getTime() - 1), timeZone);
       const days = Math.max(1, 1 + (Date.parse(endDate) - Date.parse(startDate)) / 86_400_000);
       const total = roundMoney(categories.reduce((sum, item) => sum + Number(item.total), 0));
       const homeDaily = categories.length ? await homeDailyBeforeTrip(pool, trip, startDate, timeZone) : null;
-      return { ...summary, days, total, categories, homeDaily };
+      return { ...summary, days, total, categories: combined, homeDaily };
     },
 
     async updateUserSettings(telegramUserId, settings, now = new Date()) {
@@ -2078,9 +2046,9 @@ export function createRepository(pool, options = {}) {
       const displayCurrency = normalizeCurrency(settings.displayCurrency, "USD");
       const interfaceLanguage = normalizeLanguage(settings.interfaceLanguage);
       const interfaceTheme = normalizeTheme(settings.interfaceTheme);
-      const timeZone = normalizeTimeZone(settings.timezone).timeZone;
-      const currentUser = await this.getUserByTelegramId(telegramUserId);
+      const currentUser = await this.getUserByTelegramId(telegramUserId, now);
       if (!currentUser) return null;
+      const timeZone = normalizeTimeZone(settings.timezone ?? currentUser.timezone).timeZone;
       const displayCurrencyFollowsBase = Object.hasOwn(settings, "displayCurrencyFollowsBase")
         ? settings.displayCurrencyFollowsBase === true
         : currentUser.display_currency_follows_base === true;
@@ -2090,20 +2058,20 @@ export function createRepository(pool, options = {}) {
       const dailyEntryReminderEnabled = Object.hasOwn(settings, "dailyEntryReminderEnabled")
         ? settings.dailyEntryReminderEnabled === true
         : currentUser.daily_entry_reminder_enabled !== false;
-      if (typeof pool.connect === "function") {
-        if (baseCurrency !== currentUser.base_currency) {
-          await assertReserveCurrencyChangeAllowed(pool, currentUser.id);
-        }
-        if (hasMonthlyBudgetAmount) await assertReserveBudgetCapacity(pool, currentUser, monthlyBudgetAmount, now);
+      if (baseCurrency !== currentUser.base_currency) {
+        throw codedError("Use the currency change preview", "base_currency_has_history");
       }
+      if (hasMonthlyBudgetAmount) await assertReserveBudgetCapacity(pool, currentUser, monthlyBudgetAmount, now);
       const result = await pool.query(
         `UPDATE users
          SET monthly_budget_amount = COALESCE($1, monthly_budget_amount),
-             base_currency = $2,
+             previous_monthly_budgets = CASE WHEN $1 IS NOT NULL AND monthly_budget_amount IS DISTINCT FROM $1
+               THEN jsonb_build_object($16::text, monthly_budget_amount) || previous_monthly_budgets
+               ELSE previous_monthly_budgets END,
              display_currency = $3,
              display_currency_follows_base = $4,
              usd_thb_rate = $5,
-             weekly_budget_amount = $6,
+             weekly_budget_amount = CASE WHEN $15 THEN $6 ELSE weekly_budget_amount END,
              interface_language = $7,
              budget_advice_enabled = $8,
              daily_entry_reminder_enabled = $9,
@@ -2112,14 +2080,7 @@ export function createRepository(pool, options = {}) {
              daily_reminder_hour = COALESCE($13, daily_reminder_hour),
              planned_reminder_ahead = COALESCE($14, planned_reminder_ahead)
          WHERE telegram_user_id = $12
-           AND (base_currency = $2 OR (
-             NOT EXISTS (SELECT 1 FROM expenses WHERE user_id = users.id)
-             AND NOT EXISTS (SELECT 1 FROM planned_expenses WHERE user_id = users.id)
-             AND NOT EXISTS (SELECT 1 FROM budget_topups WHERE user_id = users.id)
-             AND NOT EXISTS (SELECT 1 FROM monthly_budget_overrides WHERE user_id = users.id)
-             AND NOT EXISTS (SELECT 1 FROM month_baselines WHERE user_id = users.id AND amount_base <> 0)
-             AND NOT EXISTS (SELECT 1 FROM monthly_reserve_instances WHERE user_id = users.id)
-           ))
+           AND base_currency = $2
          RETURNING *`,
         [
           monthlyBudgetAmount,
@@ -2135,21 +2096,15 @@ export function createRepository(pool, options = {}) {
           timeZone,
           telegramUserId,
           dailyReminderHour ?? null,
-          plannedReminderAhead ?? null
+          plannedReminderAhead ?? null,
+          Object.hasOwn(settings, "weeklyBudgetAmount"),
+          monthKey(now, userTimezone(currentUser))
         ]
       );
       const user = result.rows[0] ?? null;
-      if (!user && baseCurrency !== currentUser.base_currency) {
-        throw codedError("Cannot change the currency of existing records", "base_currency_has_history");
-      }
-      if (user) await invalidateDailyBudgetSnapshot(pool, user.id, now, resolveUserTimeZone(user));
-      if (user && baseCurrency !== currentUser.base_currency) {
-        await this.recordAppEvent(user.id, "currency_changed", {
-          currency: baseCurrency,
-          source: "settings"
-        });
-      }
-      if (user && hasMonthlyBudgetAmount && Number(monthlyBudgetAmount) !== Number(currentUser.monthly_budget_amount)) {
+      if (!user) throw codedError("Currency changed", "base_currency_has_history");
+      await invalidateDailyBudgetSnapshot(pool, user.id, now, resolveUserTimeZone(user));
+      if (hasMonthlyBudgetAmount && Number(monthlyBudgetAmount) !== Number(currentUser.monthly_budget_amount)) {
         await this.recordAppEvent(user.id, "budget_changed", { source: "settings" });
       }
       return user;
@@ -2765,7 +2720,8 @@ export function createRepository(pool, options = {}) {
     async buildReportDataForDelivery(user, reportType, period, now = new Date()) {
       const timeZone = period.timezoneUsed ?? userTimezone(user);
       const bounds = { start: period.periodStartUtc, end: period.periodEndUtc };
-      const reportDate = reportType === "monthly" ? new Date(period.periodStartUtc.getTime() + 12 * 60 * 60_000) : now;
+      const reportDate = new Date(bounds.end.getTime() - 1);
+      user = budgetAt(await applyDueCurrencyChange(pool, user, now), reportDate);
       const paidMonths = reportPeriodMonthKeys(period, timeZone);
       const [expenses, paidPlannedPayments, budgetTopups, allCategories, plannedExpenses] = await Promise.all([
         reportExpensesForPeriod(pool, user, bounds, timeZone),
@@ -3360,6 +3316,7 @@ export function createRepository(pool, options = {}) {
           `SELECT budget_topup_drafts.*,
                   users.telegram_user_id,
                   users.monthly_budget_amount,
+                  users.currency_history, users.pending_currency_change,
                   users.base_currency,
                   users.display_currency,
                   users.display_currency_follows_base,
@@ -3372,7 +3329,7 @@ export function createRepository(pool, options = {}) {
            FOR UPDATE`,
           [draftId, telegramUserId]
         );
-        const draft = normalizeBudgetTopupDraft(draftResult.rows[0] ?? null);
+        const draft = budgetAt(normalizeBudgetTopupDraft(draftResult.rows[0] ?? null), now);
         if (!draft) {
           await client.query("ROLLBACK");
           throw new BudgetTopupDraftNotFoundError();
@@ -3419,7 +3376,7 @@ export function createRepository(pool, options = {}) {
         const occurredAt = new Date(item.occurred_at ?? now);
         const targetMonthKey = item.month_key ?? monthKey(occurredAt, userTimezone(draft));
         const currentMonthKey = monthKey(now, userTimezone(draft));
-        if (targetMonthKey !== currentMonthKey) {
+        if (targetMonthKey !== currentMonthKey || monthKey(occurredAt, userTimezone(draft)) !== currentMonthKey) {
           await client.query("ROLLBACK");
           return { outcome: "wrong_month", targetMonthKey, currentMonthKey };
         }
@@ -3511,6 +3468,7 @@ export function createRepository(pool, options = {}) {
           `SELECT budget_topups.*,
                   users.telegram_user_id,
                   users.monthly_budget_amount,
+                  users.currency_history, users.pending_currency_change,
                   users.base_currency,
                   users.display_currency,
                   users.display_currency_follows_base,
@@ -3524,7 +3482,7 @@ export function createRepository(pool, options = {}) {
            FOR UPDATE`,
           [topupId, telegramUserId]
         );
-        const topup = found.rows[0] ?? null;
+        const topup = budgetAt(found.rows[0] ?? null, now);
         if (!topup) {
           await client.query("ROLLBACK");
           return { undone: false, reason: "not_found" };
@@ -3553,9 +3511,10 @@ export function createRepository(pool, options = {}) {
     },
 
     async confirmPlannedDraft(plannedDraftId, telegramUserId, options = {}) {
+      const preparedAt = options.now ?? new Date();
+      await this.getUserByTelegramId(telegramUserId, preparedAt);
       const client = await pool.connect();
       try {
-        const preparedAt = new Date();
         const preparedResult = await client.query(
           `SELECT planned_drafts.*, users.base_currency, users.usd_thb_rate
            FROM planned_drafts
@@ -3794,7 +3753,8 @@ export function createRepository(pool, options = {}) {
     },
 
     async prepareDraftPreview(items, user = {}, options = {}) {
-      const baseCurrency = normalizeCurrency(user.base_currency, "THB");
+      const currencies = new Set(items.map(item => budgetAt(user, new Date(item.spent_at)).base_currency));
+      const baseCurrency = normalizeCurrency(currencies.size === 1 ? [...currencies][0] : user.base_currency, "THB");
       try {
         let total = 0;
         for (const item of items) {
@@ -3803,10 +3763,10 @@ export function createRepository(pool, options = {}) {
             item.amount,
             item.currency,
             new Date(item.spent_at),
-            { ...user, base_currency: baseCurrency },
+            user,
             options
           );
-          total += moneyAmounts.amountBase;
+          total += moneyAmounts.amountBase * budgetRate({ ...user, base_currency: baseCurrency }, moneyAmounts.baseCurrency);
         }
         return { kind: "converted", baseCurrency, total: roundMoney(total) };
       } catch (error) {
@@ -3839,7 +3799,7 @@ export function createRepository(pool, options = {}) {
       const savedContext = async (expenses) => {
         if (!ownsTransaction) return { dashboardSnapshot: null };
         try {
-          const dashboard = await this.dashboard(telegramUserId, options.planLinkAt);
+          const dashboard = await this.dashboard(telegramUserId, options.planLinkAt ?? options.now);
           const planLink = options.planLinkAt && expenses.length === 1
             ? findPlanLink(expenses[0], dashboard.plannedExpenses, dashboard.user, options.planLinkAt)
             : null;
@@ -3866,7 +3826,7 @@ export function createRepository(pool, options = {}) {
           throw new DraftCanceledError();
         }
         const draftResult = await client.query(
-          `SELECT drafts.*, users.base_currency, users.usd_thb_rate, users.timezone
+          `SELECT drafts.*, users.base_currency, users.usd_thb_rate, users.timezone, users.currency_history, users.pending_currency_change
            FROM drafts
            JOIN users ON users.id = drafts.user_id
            WHERE drafts.id = $1 AND users.telegram_user_id = $2
@@ -3948,7 +3908,7 @@ export function createRepository(pool, options = {}) {
               item.amount,
               item.currency,
               moneyAmounts.amountBase,
-              draft.base_currency,
+              moneyAmounts.baseCurrency,
               JSON.stringify(moneyAmounts.convertedAmounts),
               spentAt.toISOString().slice(0, 10),
               moneyAmounts.source,
@@ -4050,7 +4010,7 @@ export function createRepository(pool, options = {}) {
       const currentNow = normalizeNow(now);
       const financialPatch = Object.keys(patch ?? {}).some((key) => ["amount", "currency", "spent_at", "budget_impact"].includes(key));
       if (!financialPatch) return null;
-      const user = await this.getUserByTelegramId(telegramUserId);
+      const user = await this.getUserByTelegramId(telegramUserId, now);
       const expense = await this.getExpenseForTelegramUser(expenseId, telegramUserId);
       if (!user || !expense) throw codedError("Expense not found", "expense_not_found");
       const item = normalizeExpensePatch(expense, patch);
@@ -4058,6 +4018,7 @@ export function createRepository(pool, options = {}) {
       if (Number.isNaN(spentAt.getTime()) || spentAt > currentNow) {
         throw codedError("Future expense date", "expense_future_date");
       }
+      if (samePurchase(expense, item)) return { item, reuseConversion: true };
       return {
         item,
         moneyAmounts: await buildMoneyAmounts(exchangeRates, item.amount, item.currency, spentAt, user)
@@ -4097,7 +4058,9 @@ export function createRepository(pool, options = {}) {
         if (Number.isNaN(spentAt.getTime()) || spentAt > currentNow) {
           throw codedError("Future expense date", "expense_future_date");
         }
-        if (financialPatch && !sameExpenseFinancialInputs(preflightItem, item)) {
+        if (financialPatch && (!sameExpenseFinancialInputs(preflightItem, item)
+          || (prepared.reuseConversion && !samePurchase(before, item))
+          || (preflightMoneyAmounts && preflightMoneyAmounts.baseCurrency !== normalizeCurrency(budgetAt(user, spentAt).base_currency, "THB")))) {
           throw codedError("Expense changed", "expense_edit_conflict");
         }
         const timeZone = userTimezone(user);
@@ -4114,7 +4077,7 @@ export function createRepository(pool, options = {}) {
           throw codedError("Target month closed", "expense_target_month_closed");
         }
 
-        const moneyAmounts = financialPatch ? preflightMoneyAmounts : {
+        const moneyAmounts = preflightMoneyAmounts ?? {
           amountBase: Number(before.amount_base),
           convertedAmounts: before.converted_amounts,
           source: before.exchange_rate_source
@@ -4132,13 +4095,14 @@ export function createRepository(pool, options = {}) {
                tags = $9,
                spent_at = $10,
                budget_impact = $11,
-               updated_at = $12
+               updated_at = $12,
+               base_currency = $15
            WHERE id = $13 AND user_id = $14
            RETURNING *`,
           [
             item.amount, item.currency, moneyAmounts.amountBase, JSON.stringify(moneyAmounts.convertedAmounts),
             spentAt.toISOString().slice(0, 10), moneyAmounts.source, item.description, item.category_slug,
-            item.tags, spentAt, item.budget_impact, currentNow, before.id, user.id
+            item.tags, spentAt, item.budget_impact, currentNow, before.id, user.id, moneyAmounts.baseCurrency ?? before.base_currency
           ]
         );
         const updated = updatedResult.rows[0] ?? null;
@@ -4217,7 +4181,7 @@ export function createRepository(pool, options = {}) {
     },
 
     async listExpensesForTelegramUser(telegramUserId, options = {}) {
-      const user = await this.getUserByTelegramId(telegramUserId);
+      const user = await this.getUserByTelegramId(telegramUserId, options.now);
       if (!user) return [];
       const validPeriods = ["today", "yesterday", "last7", "week", "month", "previous_month"];
       const period = validPeriods.includes(options.period) ? options.period : "month";
@@ -4243,7 +4207,7 @@ export function createRepository(pool, options = {}) {
         )`;
       }
       const result = await pool.query(
-        `SELECT id, amount_original, currency_original, amount_base, converted_amounts,
+        `SELECT id, amount_original, currency_original, amount_base, converted_amounts, base_currency,
                 description, category_slug, tags, spent_at, budget_impact
          FROM expenses
          WHERE user_id = $1 AND spent_at >= $2 AND spent_at < $3
@@ -4251,21 +4215,29 @@ export function createRepository(pool, options = {}) {
          ORDER BY spent_at DESC`,
         params
       );
-      const expenses = result.rows.map((row) => withDisplay(row, user));
+      const target = budgetAt(user, new Date(bounds.end.getTime() - 1));
+      const expenses = result.rows.map((row) => {
+        const expense = withDisplay(row, user);
+        if (row.base_currency && row.base_currency !== target.base_currency) {
+          expense.summary_amount = inReportCurrency(row, target).amount_base;
+          expense.summary_currency = target.base_currency;
+        }
+        return expense;
+      });
       return amountSearch
-        ? expenses.filter((expense) => matchesExpenseSearch({ ...expense, base_currency: user.base_currency }, search))
+        ? expenses.filter((expense) => matchesExpenseSearch({ base_currency: user.base_currency, ...expense }, search))
         : expenses;
     },
 
     async listExpenseExportRowsForTelegramUser(telegramUserId, options = {}) {
-      const user = await this.getUserByTelegramId(telegramUserId);
+      const user = await this.getUserByTelegramId(telegramUserId, options.now);
       if (!user) return [];
       const period = options.period === "all" ? "all" : "month";
       const limit = Math.max(1, Math.min(Number(options.limit) || 500, 1000));
       const offset = Math.max(0, Number(options.offset) || 0);
       const timezone = userTimezone(user);
       const baseSelect = `SELECT id, amount_original, currency_original, amount_base,
-                converted_amounts, description, category_slug, spent_at, created_at
+                converted_amounts, base_currency, description, category_slug, spent_at, created_at
          FROM expenses
          WHERE user_id = $1`;
       let sql;
@@ -4288,35 +4260,44 @@ export function createRepository(pool, options = {}) {
 
     async topCategories(userId, now = new Date()) {
       const userResult = await pool.query("SELECT * FROM users WHERE id = $1", [userId]);
-      const user = userResult.rows[0] ?? {};
+      const user = budgetAt(userResult.rows[0] ?? {}, now);
       const timeZone = userTimezone(user);
       const bounds = localPeriodBounds(now, "month", timeZone);
+      const params = [userId, bounds.start, bounds.end, effectiveDisplayCurrency(user), displayDivisor(user)];
+      const amount = periodAmountSql(user, params);
+      const display = periodDisplaySql(user, amount);
       const result = await pool.query(
         `SELECT category_slug,
-                COALESCE(SUM(amount_base), 0)::float AS total,
-                COALESCE(SUM(COALESCE(NULLIF(converted_amounts->>$4, '')::float, amount_base / NULLIF($5::numeric, 0))), 0)::float AS display_total
+                COALESCE(SUM(${amount}), 0)::float AS total,
+                COALESCE(SUM(${display}), 0)::float AS display_total
          FROM expenses
          WHERE user_id = $1 AND spent_at >= $2 AND spent_at < $3
          GROUP BY category_slug
          ORDER BY total DESC
          LIMIT 6`,
-        [userId, bounds.start, bounds.end, effectiveDisplayCurrency(user), displayThbRate(user)]
+        params
       );
       return result.rows.map((row) => withDisplayTotal(row, user));
     },
 
     async listPlannedExpensesForTelegramUser(telegramUserId, now = new Date()) {
+      await this.getUserByTelegramId(telegramUserId, now);
       return listPlannedExpensesForTelegramUserAt(pool, telegramUserId, now);
     },
 
     async listArchivedPlannedExpensesForTelegramUser(telegramUserId) {
+      const owner = await this.getUserByTelegramId(telegramUserId);
+      if (!owner) return [];
+      const params = [telegramUserId];
+      const amount = periodAmountSql(owner, params, "e.amount_base", "e.base_currency");
       const result = await pool.query(
         `WITH valid_payments AS (
            SELECT DISTINCT ON (pep.planned_expense_id, pep.paid_key)
-                  pep.planned_expense_id, pep.paid_key, e.amount_base
+                  pep.planned_expense_id, pep.paid_key, ${amount} AS amount_base
            FROM planned_expense_payments pep
            JOIN planned_expenses source ON source.id = pep.planned_expense_id
            JOIN expenses e ON e.id = pep.expense_id AND e.user_id = source.user_id
+           WHERE source.user_id = (SELECT id FROM users WHERE telegram_user_id = $1)
            ORDER BY pep.planned_expense_id, pep.paid_key, pep.id
          ), paid AS (
            SELECT planned_expense_id,
@@ -4338,7 +4319,7 @@ export function createRepository(pool, options = {}) {
          LEFT JOIN paid ON paid.planned_expense_id = planned_expenses.id
          WHERE users.telegram_user_id = $1 AND planned_expenses.active = false
          ORDER BY planned_expenses.disabled_at DESC NULLS LAST, planned_expenses.id DESC`,
-        [telegramUserId]
+        params
       );
       return result.rows.map((row) => {
         const {
@@ -4365,6 +4346,7 @@ export function createRepository(pool, options = {}) {
     async recreatePlannedExpense(telegramUserId, archivedId, input, startsOn, now = new Date()) {
       const source = await readOwnedArchivedPlannedExpense(pool, telegramUserId, archivedId, false);
       if (!source) return null;
+      const owner = source.pending_currency_change ? await this.getUserByTelegramId(telegramUserId, now) : source;
 
       const planned = normalizePlannedExpense(input);
       const startsOnKey = typeof startsOn === "string" && /^\d{4}-\d{2}-\d{2}$/.test(startsOn)
@@ -4382,7 +4364,7 @@ export function createRepository(pool, options = {}) {
       if (planned.recurrence === "one_off" && dueDateKey < startsOnKey) {
         throw codedError("Planned due date is before start", "planned_due_date_before_start");
       }
-      const money = await buildMoneyAmounts(exchangeRates, planned.amount, planned.currency, now, source);
+      const money = await buildMoneyAmounts(exchangeRates, planned.amount, planned.currency, now, owner);
 
       const client = await pool.connect();
       let created = null;
@@ -4392,6 +4374,9 @@ export function createRepository(pool, options = {}) {
         if (!locked) {
           await client.query("ROLLBACK");
           return null;
+        }
+        if (locked.base_currency !== money.baseCurrency) {
+          throw codedError("Currency changed", "planned_expense_changed_retry");
         }
         const candidate = {
           ...planned,
@@ -4442,7 +4427,7 @@ export function createRepository(pool, options = {}) {
     },
 
     async createPlannedExpense(telegramUserId, input, now = new Date()) {
-      const user = await this.getUserByTelegramId(telegramUserId);
+      const user = await this.getUserByTelegramId(telegramUserId, now);
       if (!user) return null;
       const planned = normalizePlannedExpense(input);
       const moneyAmounts = await buildMoneyAmounts(exchangeRates, planned.amount, planned.currency, now, user);
@@ -4480,7 +4465,7 @@ export function createRepository(pool, options = {}) {
 
     async updatePlannedExpense(telegramUserId, plannedExpenseId, input, now = new Date()) {
       const planned = normalizePlannedExpense(input);
-      const user = await this.getUserByTelegramId(telegramUserId);
+      const user = await this.getUserByTelegramId(telegramUserId, now);
       const moneyAmounts = await buildMoneyAmounts(exchangeRates, planned.amount, planned.currency, now, user);
       await assertPlannedMutationCapacity(pool, user, {
         ...planned,
@@ -4706,7 +4691,7 @@ export function createRepository(pool, options = {}) {
       const client = await pool.connect();
       try {
         const preparedPlanResult = await client.query(
-          `SELECT planned_expenses.*, users.base_currency, users.usd_thb_rate, users.timezone
+          `SELECT planned_expenses.*, users.base_currency, users.usd_thb_rate, users.timezone, users.currency_history, users.pending_currency_change
            FROM planned_expenses
            JOIN users ON users.id = planned_expenses.user_id
            WHERE planned_expenses.id = $1
@@ -4733,7 +4718,7 @@ export function createRepository(pool, options = {}) {
         const preparedMoneyAmounts = await buildMoneyAmounts(exchangeRates, preparedPlan.amount, preparedPlan.currency, preparedExpenseDate, preparedPlan, options);
         await client.query("BEGIN");
         const plannedResult = await client.query(
-          `SELECT planned_expenses.*, users.base_currency, users.usd_thb_rate, users.timezone
+          `SELECT planned_expenses.*, users.base_currency, users.usd_thb_rate, users.timezone, users.currency_history, users.pending_currency_change
            FROM planned_expenses
            JOIN users ON users.id = planned_expenses.user_id
            WHERE planned_expenses.id = $1
@@ -4789,7 +4774,7 @@ export function createRepository(pool, options = {}) {
             planned.amount,
             planned.currency,
             moneyAmounts.amountBase,
-            planned.base_currency,
+            moneyAmounts.baseCurrency,
             JSON.stringify(moneyAmounts.convertedAmounts),
             occurrenceDate,
             moneyAmounts.source,
@@ -4915,7 +4900,7 @@ export function createRepository(pool, options = {}) {
 
     async totals(userId, now = new Date(), timeZone = null) {
       const userResult = await pool.query("SELECT * FROM users WHERE id = $1", [userId]);
-      const user = userResult.rows[0] ?? {};
+      const user = budgetAt(userResult.rows[0] ?? {}, now);
       const resolvedTimeZone = timeZone ?? userTimezone(user);
       const [today, week, month] = await Promise.all([
         totalForPeriod(pool, userId, "today", now, user, resolvedTimeZone),
@@ -4949,7 +4934,7 @@ export function createRepository(pool, options = {}) {
     },
 
     async dashboard(telegramUserId, now = new Date(), timing = null) {
-      const user = await this.getUserByTelegramId(telegramUserId);
+      const user = budgetAt(await this.getUserByTelegramId(telegramUserId, now), now);
       if (!user) return null;
       const timeZone = userTimezone(user);
       const reserveOpening = typeof pool.connect === "function"
@@ -5073,7 +5058,7 @@ export function createRepository(pool, options = {}) {
         timeZone: calculationTimeZone
       }));
       const latest = await measureStartupPhase(timing, "latest", () => pool.query(
-        `SELECT id, amount_original, currency_original, amount_base, converted_amounts, budget_impact,
+        `SELECT id, amount_original, currency_original, amount_base, converted_amounts, budget_impact, base_currency,
                 description, category_slug, tags, spent_at
          FROM expenses
          WHERE user_id = $1
@@ -5191,30 +5176,35 @@ async function dashboardAnalytics(pool, user, topCategories, snapshot, now, time
 
 async function largestExpenseForPeriod(pool, userId, period, now, user, timeZone = userTimezone(user)) {
   const bounds = localPeriodBounds(now, period, timeZone);
+  const params = [userId, bounds.start, bounds.end];
+  const amount = periodAmountSql(user, params);
   const result = await pool.query(
-    `SELECT id, amount_original, currency_original, amount_base, converted_amounts, budget_impact,
+    `SELECT id, amount_original, currency_original, amount_base, converted_amounts, budget_impact, base_currency,
             description, category_slug, tags, spent_at
      FROM expenses
      WHERE user_id = $1 AND spent_at >= $2 AND spent_at < $3
-     ORDER BY amount_base DESC, spent_at DESC
+     ORDER BY ${amount} DESC, spent_at DESC
      LIMIT 1`,
-    [userId, bounds.start, bounds.end]
+    params
   );
   return result.rows[0] ? withDisplay(result.rows[0], user) : null;
 }
 
 async function topTagsForMonth(pool, userId, now, user, timeZone = userTimezone(user)) {
   const bounds = localPeriodBounds(now, "month", timeZone);
+  const params = [userId, bounds.start, bounds.end, effectiveDisplayCurrency(user), displayDivisor(user)];
+  const amount = periodAmountSql(user, params);
+  const display = periodDisplaySql(user, amount);
   const result = await pool.query(
     `SELECT tag,
-            COALESCE(SUM(amount_base), 0)::float AS total,
-            COALESCE(SUM(COALESCE(NULLIF(converted_amounts->>$4, '')::float, amount_base / NULLIF($5::numeric, 0))), 0)::float AS display_total
+            COALESCE(SUM(${amount}), 0)::float AS total,
+            COALESCE(SUM(${display}), 0)::float AS display_total
      FROM expenses, unnest(tags) AS tag
      WHERE user_id = $1 AND spent_at >= $2 AND spent_at < $3
      GROUP BY tag
      ORDER BY total DESC
      LIMIT 8`,
-    [userId, bounds.start, bounds.end, effectiveDisplayCurrency(user), displayThbRate(user)]
+    params
   );
   return result.rows.map((row) => ({
     tag: row.tag,
@@ -5371,13 +5361,13 @@ async function updateExpenseWithoutTransaction(pool, exchangeRates, expenseId, t
      SET amount_original = $1, currency_original = $2, amount_base = $3,
          converted_amounts = $4, exchange_rate_date = $5, exchange_rate_source = $6,
          description = $7, category_slug = $8, tags = $9, spent_at = $10,
-         budget_impact = $11, updated_at = now()
+         budget_impact = $11, updated_at = now(), base_currency = $14
      WHERE id = $12 AND user_id = (SELECT id FROM users WHERE telegram_user_id = $13)
      RETURNING *`,
     [
       item.amount, item.currency, moneyAmounts.amountBase, JSON.stringify(moneyAmounts.convertedAmounts),
       spentAt.toISOString().slice(0, 10), moneyAmounts.source, item.description, item.category_slug,
-      item.tags, spentAt, item.budget_impact, expenseId, telegramUserId
+      item.tags, spentAt, item.budget_impact, expenseId, telegramUserId, moneyAmounts.baseCurrency
     ]
   );
   return result.rows[0] ?? null;
@@ -5396,6 +5386,12 @@ function normalizeExpensePatch(before, patch) {
     confidence: patch?.confidence ?? before.confidence,
     needs_review: patch?.needs_review ?? before.needs_review
   });
+}
+
+function samePurchase(expense, item) {
+  return Number(expense.amount_original) === Number(item.amount)
+    && expense.currency_original === item.currency
+    && new Date(expense.spent_at).getTime() === new Date(item.spent_at).getTime();
 }
 
 function sameExpenseFinancialInputs(left, right) {
@@ -5549,7 +5545,7 @@ async function homeDailyBeforeTrip(pool, trip, startDate, timeZone) {
 async function reportExpensesForPeriod(pool, user, bounds, timeZone) {
   const result = await pool.query(
     `SELECT id, amount_base::float AS amount_base, converted_amounts, description,
-            category_slug, budget_impact, spent_at,
+            category_slug, budget_impact, spent_at, base_currency,
             (spent_at AT TIME ZONE $4)::date::text AS local_date
      FROM expenses
      WHERE user_id = $1
@@ -5558,7 +5554,7 @@ async function reportExpensesForPeriod(pool, user, bounds, timeZone) {
      ORDER BY spent_at ASC, id ASC`,
     [user.id, bounds.start, bounds.end, timeZone]
   );
-  return result.rows.map((row) => withDisplay(row, user));
+  return result.rows.map((row) => withDisplay(inReportCurrency(row, user), user));
 }
 
 async function reportPaidPlannedPaymentsForPeriod(pool, user, bounds, timeZone) {
@@ -5566,7 +5562,7 @@ async function reportPaidPlannedPaymentsForPeriod(pool, user, bounds, timeZone) 
     `SELECT planned_expense_payments.expense_id,
             planned_expenses.description AS name,
             planned_expenses.amount_base::float AS planned_amount_base,
-            expenses.amount_base::float AS amount_base,
+            expenses.amount_base::float AS amount_base, expenses.base_currency,
             planned_expense_payments.occurrence_date::text AS occurrence_date,
             (expenses.spent_at AT TIME ZONE $4)::date::text AS local_date
      FROM planned_expense_payments
@@ -5578,13 +5574,7 @@ async function reportPaidPlannedPaymentsForPeriod(pool, user, bounds, timeZone) 
      ORDER BY planned_expense_payments.occurrence_date ASC, planned_expense_payments.id ASC`,
     [user.id, bounds.start, bounds.end, timeZone]
   );
-  return result.rows.map((row) => ({
-    ...row,
-    display: {
-      currency: effectiveDisplayCurrency(user),
-      amount: displayFromBase(row.amount_base, user)
-    }
-  }));
+  return result.rows.map(row => withDisplay(inReportCurrency(row, user), user));
 }
 
 async function reportBudgetTopupsForPeriod(pool, user, bounds, timeZone) {
@@ -5598,20 +5588,22 @@ async function reportBudgetTopupsForPeriod(pool, user, bounds, timeZone) {
      ORDER BY occurred_at ASC, id ASC`,
     [user.id, bounds.start, bounds.end, timeZone]
   );
-  return result.rows.map((row) => withDisplay(row, user));
+  return result.rows.map((row) => withDisplay(inReportCurrency(row, user), user));
 }
 
 async function reportAllCategoriesForPeriod(pool, user, bounds) {
+  const params = [user.id, bounds.start, bounds.end];
+  const amount = periodAmountSql(user, params);
   const result = await pool.query(
     `SELECT category_slug,
-            COALESCE(SUM(amount_base), 0)::float AS total
+            COALESCE(SUM(${amount}), 0)::float AS total
      FROM expenses
      WHERE user_id = $1
        AND spent_at >= $2
        AND spent_at < $3
      GROUP BY category_slug
      ORDER BY total DESC`,
-    [user.id, bounds.start, bounds.end]
+    params
   );
   return result.rows;
 }
@@ -5656,6 +5648,7 @@ function reportNotableExpenses(expenses = [], paidPlannedPayments = [], threshol
 }
 
 async function currentMonthBudget(pool, user, now, timeZone = userTimezone(user)) {
+  user = budgetAt(user, now);
   const regularAmount = roundMoney(Number(user.monthly_budget_amount ?? 0));
   const period = monthKey(now, timeZone);
   const result = await pool.query(
@@ -5775,13 +5768,13 @@ async function listPlannedExpensesForTelegramUserAt(pool, telegramUserId, now, p
      ORDER BY planned_expenses.id DESC`,
     [telegramUserId, months]
   );
-  return result.rows;
+  return result.rows.map(row => planAt(row, monthKey(now, timeZone)));
 }
 
 async function readOwnedArchivedPlannedExpense(queryable, telegramUserId, archivedId, lock) {
   const result = await queryable.query(
     `SELECT planned_expenses.*,
-            users.base_currency,
+            users.base_currency, users.pending_currency_change,
             users.display_currency,
             users.display_currency_follows_base,
             users.usd_thb_rate,
@@ -5913,7 +5906,7 @@ function userTimezone(user) {
 async function prefetchDraftMoneyAmounts(pool, exchangeRates, draftId, telegramUserId, options = {}) {
   if (typeof pool.query !== "function") return null;
   const result = await pool.query(
-    `SELECT drafts.items, drafts.version, drafts.status, users.base_currency
+    `SELECT drafts.items, drafts.version, drafts.status, users.base_currency, users.timezone, users.currency_history, users.pending_currency_change
      FROM drafts JOIN users ON users.id = drafts.user_id
      WHERE drafts.id = $1 AND users.telegram_user_id = $2
        AND NOT EXISTS (
@@ -5954,6 +5947,8 @@ function matchingPrefetchedMoneyAmounts(prefetched, draft, items) {
   return String(prefetched.version) === String(draft.version)
     && prefetched.baseCurrency === normalizeCurrency(draft.base_currency, "THB")
     && prefetched.itemSignature === JSON.stringify(items)
+    && items.every((item, index) => prefetched.moneyAmounts[index].baseCurrency ===
+      normalizeCurrency(budgetAt(draft, new Date(item.spent_at)).base_currency, "THB"))
     ? prefetched.moneyAmounts
     : null;
 }
@@ -5981,11 +5976,11 @@ function plannedPaymentSnapshotSignature(planned) {
 
 async function buildMoneyAmounts(exchangeRates, amount, currency, date, user = {}, { signal = null } = {}) {
   const normalizedCurrency = normalizeCurrency(currency, "THB");
-  const baseCurrency = normalizeCurrency(user?.base_currency, "THB");
+  const baseCurrency = normalizeCurrency(budgetAt(user, date)?.base_currency, "THB");
   if (normalizedCurrency === baseCurrency) {
     const value = roundMoney(amount);
     return {
-      amountBase: value,
+      baseCurrency, amountBase: value,
       convertedAmounts: { [baseCurrency]: value },
       source: "identity"
     };
@@ -5993,7 +5988,7 @@ async function buildMoneyAmounts(exchangeRates, amount, currency, date, user = {
   const rates = await exchangeRates.ratesFor(date, { signal });
   const amounts = convertedAmounts(amount, normalizedCurrency, baseCurrency, rates);
   return {
-    amountBase: amounts[baseCurrency],
+    baseCurrency, amountBase: amounts[baseCurrency],
     convertedAmounts: amounts,
     source: rates.source ?? "manual-fallback"
   };
@@ -6049,6 +6044,7 @@ export function effectiveDisplayCurrency(user = {}) {
 }
 
 function withDisplay(row, user) {
+  if (row.base_currency) user = { ...user, base_currency: row.base_currency };
   return {
     ...row,
     display: {
@@ -6085,6 +6081,7 @@ function displayAmount(row, user) {
     ? JSON.parse(row.converted_amounts)
     : row.converted_amounts;
   const currency = effectiveDisplayCurrency(user);
+  if (currency === user.base_currency) return roundMoney(Number(row.amount_base));
   if (converted && converted[currency] != null) return roundMoney(Number(converted[currency]));
   return displayFromBase(row.amount_base, user);
 }
@@ -6189,25 +6186,6 @@ async function updateOpenReserveBudget(pool, userId, budgetAmount) {
      WHERE user_id = $1 AND status = 'active'`,
     [userId, budgetAmount]
   );
-}
-
-async function assertReserveCurrencyChangeAllowed(pool, userId) {
-  if (typeof pool.connect !== "function") return;
-  const result = await pool.query(
-    `SELECT EXISTS (
-       SELECT 1 FROM monthly_reserve_instances
-       WHERE user_id = $1 AND status = 'active'
-     ) OR EXISTS (
-       SELECT 1 FROM recurring_reserve_templates
-       WHERE user_id = $1 AND is_active = true
-     ) AS blocked`,
-    [userId]
-  );
-  if (result.rows[0]?.blocked) {
-    throw Object.assign(new Error("reserve_blocks_base_currency_change"), {
-      code: "reserve_blocks_base_currency_change"
-    });
-  }
 }
 
 async function assertPlannedMutationCapacity(pool, user, changedPlan, changedPlanId, now) {
@@ -6641,21 +6619,48 @@ function safeDueDateLogValue(value) {
   return String(value);
 }
 
+// Build the conversion only for profiles with a transition. All values are
+// bound parameters. Apply the same per-purchase rounding as report rows.
+function periodAmountSql(user, params, column = "amount_base", currency = "base_currency") {
+  const rates = budgetRates(user);
+  if (Object.keys(rates).length <= 1) return column;
+  params.push(rates);
+  return `ROUND(${column} * COALESCE(($${params.length}::jsonb ->> ${currency})::numeric, 1), 2)`;
+}
+
+function periodDisplaySql(user, amount) {
+  // The fallback divisor is in units of base per display unit.
+  const stored = "NULLIF(converted_amounts->>$4, '')::float";
+  const fallback = `${amount} / NULLIF($5::numeric, 0)`;
+  return user.base_currency === effectiveDisplayCurrency(user)
+    ? `COALESCE(${fallback}, ${stored})` : `COALESCE(${stored}, ${fallback})`;
+}
+
+function displayDivisor(user) {
+  if (effectiveDisplayCurrency(user) === user.base_currency) return 1;
+  const base = user.base_currency === "THB" ? 1 : currencyThbRate(user.base_currency);
+  const divisor = displayThbRate(user) / base;
+  return Number.isFinite(divisor) && divisor > 0 ? divisor : null;
+}
+
 async function totalForPeriod(pool, userId, period, now, user = {}, timeZone = userTimezone(user)) {
   const bounds = localPeriodBounds(now, period, timeZone);
+  const params = [userId, bounds.start, bounds.end, effectiveDisplayCurrency(user), displayDivisor(user)];
+  const amount = periodAmountSql(user, params);
+  const display = periodDisplaySql(user, amount);
   const result = await pool.query(
-    `SELECT COALESCE(SUM(amount_base), 0)::float AS total,
+    `SELECT COALESCE(SUM(${amount}), 0)::float AS total,
             BOOL_AND(NULLIF(converted_amounts->>$4, '') IS NOT NULL) AS has_stored_display_amounts,
-            COALESCE(SUM(amount_base) FILTER (WHERE budget_impact = 'regular'), 0)::float AS regular_total,
-            COALESCE(SUM(amount_base) FILTER (WHERE budget_impact = 'planned'), 0)::float AS planned_total,
-            COALESCE(SUM(amount_base) FILTER (WHERE budget_impact = 'large_oneoff'), 0)::float AS large_oneoff_total,
-            COALESCE(SUM(COALESCE(NULLIF(converted_amounts->>$4, '')::float, amount_base / NULLIF($5::numeric, 0))), 0)::float AS display_total,
-            COALESCE(SUM(COALESCE(NULLIF(converted_amounts->>$4, '')::float, amount_base / NULLIF($5::numeric, 0))) FILTER (WHERE budget_impact = 'regular'), 0)::float AS regular_display_total,
-            COALESCE(SUM(COALESCE(NULLIF(converted_amounts->>$4, '')::float, amount_base / NULLIF($5::numeric, 0))) FILTER (WHERE budget_impact = 'planned'), 0)::float AS planned_display_total,
-            COALESCE(SUM(COALESCE(NULLIF(converted_amounts->>$4, '')::float, amount_base / NULLIF($5::numeric, 0))) FILTER (WHERE budget_impact = 'large_oneoff'), 0)::float AS large_oneoff_display_total
+            COALESCE(SUM(${amount}) FILTER (WHERE budget_impact = 'regular'), 0)::float AS regular_total,
+            COALESCE(SUM(${amount}) FILTER (WHERE budget_impact = 'planned'), 0)::float AS planned_total,
+            COALESCE(SUM(${amount}) FILTER (WHERE budget_impact = 'large_oneoff'), 0)::float AS large_oneoff_total,
+            COALESCE(SUM(${display}), 0)::float AS display_total,
+            COALESCE(SUM(${display}) FILTER (WHERE budget_impact = 'regular'), 0)::float AS regular_display_total,
+            COALESCE(SUM(${display}) FILTER (WHERE budget_impact = 'planned'), 0)::float AS planned_display_total,
+            COALESCE(SUM(${display}) FILTER (WHERE budget_impact = 'large_oneoff'), 0)::float AS large_oneoff_display_total
      FROM expenses
      WHERE user_id = $1 AND spent_at >= $2 AND spent_at < $3`,
-    [userId, bounds.start, bounds.end, effectiveDisplayCurrency(user), displayThbRate(user)]
+    params
   );
   return {
     total: Number(result.rows[0]?.total ?? 0),
@@ -6668,4 +6673,66 @@ async function totalForPeriod(pool, userId, period, now, user = {}, timeZone = u
     plannedDisplayTotal: Number(result.rows[0]?.planned_display_total ?? 0),
     largeOneOffDisplayTotal: Number(result.rows[0]?.large_oneoff_display_total ?? 0)
   };
+}
+
+async function saveCurrentReserve(pool, user, input, now) {
+  const telegramUserId = user.telegram_user_id;
+  const timeZone = normalizeTimeZone(user.timezone).timeZone;
+  const period = timeZoneMonthKey(now, timeZone);
+  const currentBudget = await currentMonthBudget(pool, user, now);
+  const plannedExpenses = await listPlannedExpensesForTelegramUserAt(pool, telegramUserId, now);
+  const plannedAmount = calculatePlannedTotal(plannedExpenses, now);
+  const amount = Number(input.amount);
+  const capacity = validateReserveCapacity({
+    budgetAmount: currentBudget.amount,
+    plannedAmount,
+    reserveAmount: amount
+  });
+  if (!Number.isFinite(amount) || amount <= 0 || !capacity.valid) {
+    throw Object.assign(new Error("reserve_exceeds_free_budget"), {
+      code: "reserve_exceeds_free_budget"
+    });
+  }
+  const title = normalizeReserveTitle(input.title);
+  const reserveResult = await pool.query(
+    `INSERT INTO monthly_reserve_instances (
+       user_id, period, timezone, currency, budget_amount, reserve_amount, title, status, disabled_at, updated_at
+     )
+     VALUES ($1, $2, $3, $4, $5, $6, $7, 'active', NULL, now())
+     ON CONFLICT (user_id, period)
+     DO UPDATE SET timezone = EXCLUDED.timezone,
+                   currency = EXCLUDED.currency,
+                   budget_amount = EXCLUDED.budget_amount,
+                   reserve_amount = EXCLUDED.reserve_amount,
+                   title = EXCLUDED.title,
+                   status = 'active',
+                   disabled_at = NULL,
+                   updated_at = now()
+     WHERE monthly_reserve_instances.status <> 'closed'
+     RETURNING *`,
+    [user.id, period, timeZone, user.base_currency, currentBudget.amount, amount, title]
+  );
+  const reserveRow = reserveResult.rows[0] ?? null;
+  if (!reserveRow) throw Object.assign(new Error("reserve_period_closed"), { code: "reserve_period_closed" });
+
+  let template = null;
+  if (input.scope === "current_and_future" || input.scope === "future") {
+    const templateResult = await pool.query(
+      `INSERT INTO recurring_reserve_templates (
+         user_id, amount, title, currency, is_active, updated_at
+       )
+       VALUES ($1, $2, $3, $4, true, now())
+       ON CONFLICT (user_id)
+       DO UPDATE SET amount = EXCLUDED.amount,
+                     title = EXCLUDED.title,
+                     currency = EXCLUDED.currency,
+                     is_active = true,
+                     updated_at = now()
+       RETURNING *`,
+      [user.id, amount, title, user.base_currency]
+    );
+    template = templateResult.rows[0] ?? null;
+  }
+  await invalidateDailyBudgetSnapshot(pool, user.id, now, resolveUserTimeZone(user));
+  return { reserve: reserveRow, template };
 }

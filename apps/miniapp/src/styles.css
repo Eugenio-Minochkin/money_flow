@@ -2667,6 +2667,22 @@ select {
   font-weight: 650;
 }
 
+.currency-change {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 10px;
+  padding: 16px 0;
+  font-size: 14px;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+.currency-change strong { font-size: 16px; color: var(--accent); }
+.currency-change p, .currency-change ul { margin: 0; }
+.currency-change ul { padding-left: 18px; }
+.currency-change li + li { margin-top: 5px; }
+.currency-change input { margin-top: 6px; font-weight: 650; }
+.currency-change button { white-space: normal; min-height: 44px; }
+
 .currency-picker__controls,
 .settings-export,
 .settings-data-privacy,

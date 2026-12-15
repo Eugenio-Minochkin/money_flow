@@ -5,12 +5,22 @@ export function groupByDay(expenses, language = "ru", timeZone = "Asia/Bangkok")
   });
   for (const expense of expenses) {
     const label = formatter.format(new Date(expense.spent_at));
-    if (!groups.has(label)) groups.set(label, { label, total: 0, items: [] });
-    const group = groups.get(label);
+    const key = `${label}:${expense.base_currency ?? ""}`;
+    if (!groups.has(key)) groups.set(key, { label, total: 0, items: [] });
+    const group = groups.get(key);
     group.total += Number(expense.amount_base ?? expense.amount_original);
     group.items.push(expense);
   }
   return [...groups.values()];
+}
+
+// Keep individual purchases and day headings in the original budget currency.
+// Only cross-currency totals and category rankings need the server projection.
+export function historySummaryRows(expenses) {
+  if (new Set(expenses.map(row => row.base_currency)).size < 2) return expenses;
+  return expenses.map(row => row.summary_currency
+    ? { ...row, amount_base: row.summary_amount, base_currency: row.summary_currency }
+    : row);
 }
 
 export function periodTotal(expenses) {

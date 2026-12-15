@@ -14,6 +14,7 @@ import {
   periodTotal,
   buildHistoryAnalytics,
   historySummaryKey,
+  historySummaryRows,
   selectRangeDate,
   shiftCalendarMonth
 } from "../src/history.js";
@@ -274,4 +275,14 @@ test("calendar draft starts empty in the current month for a quick period", () =
     selectionComplete: false,
     visibleMonth: "2026-06"
   });
+});
+
+test("history combines mixed budgets at the saved rate and retains original day totals when filtered", () => {
+  const thb = { base_currency: "THB", amount_base: 350, summary_currency: "USD", summary_amount: 10,
+    spent_at: "2026-12-31T16:59:00Z", category_slug: "home" };
+  const usd = { base_currency: "USD", amount_base: 5, spent_at: "2026-12-31T17:01:00Z", category_slug: "food_cafe" };
+  const rows = [thb, usd];
+  assert.equal(buildHistoryAnalytics(historySummaryRows(rows)).total, 15);
+  assert.deepEqual(groupByDay(rows, "ru", "Asia/Bangkok").map(day => day.total), [350, 5]);
+  assert.equal(periodTotal(historySummaryRows([thb])), 350);
 });

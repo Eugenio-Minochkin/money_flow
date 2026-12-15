@@ -38,6 +38,7 @@ In the Telegram HTML Widget for one saved expense, place the saved badge above t
 - Use compact or collapsible sections for secondary settings.
 - Keep high-frequency settings easy to scan and low-frequency settings tucked away.
 - Save low-risk selects and toggles after an intentional change without a global Settings submit step; serialize writes and restore the last confirmed value after an error.
+- Keep a budget currency preview outside the settings autosave queue. Show the local date and timezone, both budgets with ISO codes, the rate, and what happens to plans, limits, top-ups and reserves. Put the editable amount on the confirmation button and keep cancellation visible after a reload.
 - Require explicit old-to-new confirmation for the regular monthly budget, while keeping the current-month override as a separate flow.
 - Keep the custom display currency reversible: following the base currency must not erase a previously selected secondary currency. A blocked regular-budget change must explain the calculated minimum rather than show the generic Settings autosave error.
 - Keep account deletion collapsed by default and preserve every existing destructive confirmation step after disclosure.
