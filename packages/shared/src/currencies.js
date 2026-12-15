@@ -27,14 +27,19 @@ const EXACT_CURRENCY_ALIASES = new Map([
   ["euro", "EUR"], ["euros", "EUR"], ["евро", "EUR"], ["€", "EUR"],
   ["rupiah", "IDR"], ["лари", "GEL"], ["₾", "GEL"],
   ["australian dollar", "AUD"], ["australian dollars", "AUD"], ["австралийский доллар", "AUD"], ["австралийских долларов", "AUD"],
-  ["indian rupee", "INR"], ["indian rupees", "INR"], ["индийская рупия", "INR"], ["индийских рупий", "INR"],
-  ["indonesian rupiah", "IDR"], ["индонезийская рупия", "IDR"], ["индонезийских рупий", "IDR"],
+  ["indian rupee", "INR"], ["indian rupees", "INR"], ["индийская рупия", "INR"], ["индийскую рупию", "INR"],
+  ["индийские рупии", "INR"], ["индийской рупии", "INR"], ["индийских рупий", "INR"], ["индийских рупии", "INR"],
+  ["в индийских рупиях", "INR"], ["индийских рупиях", "INR"], ["индийскими рупиями", "INR"],
+  ["indonesian rupiah", "IDR"], ["индонезийская рупия", "IDR"], ["индонезийскую рупию", "IDR"],
+  ["индонезийские рупии", "IDR"], ["индонезийской рупии", "IDR"], ["индонезийских рупий", "IDR"], ["индонезийских рупии", "IDR"],
+  ["в индонезийских рупиях", "IDR"], ["индонезийских рупиях", "IDR"], ["индонезийскими рупиями", "IDR"],
   ["uae dirham", "AED"], ["uae dirhams", "AED"], ["emirati dirham", "AED"], ["emirati dirhams", "AED"], ["эмиратский дирхам", "AED"], ["эмиратских дирхамов", "AED"],
   ["japanese yen", "JPY"], ["японская иена", "JPY"], ["японских иен", "JPY"], ["¥", "JPY"], ["₹", "INR"]
 ]);
 
 const AMBIGUOUS_CURRENCY_ALIASES = new Map([
-  ["rupee", ["INR", "NPR", "LKR", "PKR", "BDT"]], ["rupees", ["INR", "NPR", "LKR", "PKR", "BDT"]], ["рупия", ["INR", "IDR", "NPR", "LKR", "PKR", "BDT"]], ["рупий", ["INR", "IDR", "NPR", "LKR", "PKR", "BDT"]],
+  ["rupee", ["INR", "NPR", "LKR", "PKR"]], ["rupees", ["INR", "NPR", "LKR", "PKR"]],
+  ...["рупия", "рупии", "рупию", "рупий", "рупиях", "рупиями"].map((alias) => [alias, ["INR", "IDR", "NPR", "LKR", "PKR"]]),
   ["dirham", ["AED", "MAD"]], ["dirhams", ["AED", "MAD"]], ["дирхам", ["AED", "MAD"]], ["дирхамов", ["AED", "MAD"]],
   ["peso", ["ARS", "CLP", "COP", "MXN", "UYU"]], ["pesos", ["ARS", "CLP", "COP", "MXN", "UYU"]], ["песо", ["ARS", "CLP", "COP", "MXN", "UYU"]],
   ["dinar", ["BHD", "DZD", "IQD", "JOD", "KWD", "LYD", "RSD", "TND"]], ["dinars", ["BHD", "DZD", "IQD", "JOD", "KWD", "LYD", "RSD", "TND"]], ["динар", ["BHD", "DZD", "IQD", "JOD", "KWD", "LYD", "RSD", "TND"]], ["динаров", ["BHD", "DZD", "IQD", "JOD", "KWD", "LYD", "RSD", "TND"]],
@@ -51,8 +56,17 @@ export function currencyRecognitionAliases() {
   return [...new Set([...SUPPORTED_CURRENCY_CODES.map((code) => code.toLowerCase()), ...EXACT_CURRENCY_ALIASES.keys(), ...AMBIGUOUS_CURRENCY_ALIASES.keys()])];
 }
 
+export function hasAmbiguousCurrencyWord(value) {
+  // An exact code in a different purchase can hide a bare currency in the whole-message result.
+  const words = normalizeAlias(value).match(/\p{L}+/gu) ?? [];
+  return words.some(word => AMBIGUOUS_CURRENCY_ALIASES.has(word));
+}
+
 export function recognizeCurrencyText(value) {
-  const raw = String(value ?? "");
+  const raw = String(value ?? "")
+    .replace(/(?<=\d)(?=(?:inr|idr|рупи[яиюй]|рупиях|рупиями)(?![\p{L}\p{N}]))/giu, " ")
+    .replaceAll("₹", " ₹ ")
+    .replace(/\s+/gu, " ").trim();
   const normalized = ` ${normalizeAlias(raw)} `;
   const exactMatches = [];
   const matchedAliases = [];

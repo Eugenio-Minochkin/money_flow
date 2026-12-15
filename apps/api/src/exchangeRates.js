@@ -141,6 +141,7 @@ export function createExchangeRateProvider(options = {}) {
             if (pool) await safelySaveDerivedRates({ pool, logger, rateDate, rates, baseCurrency: "USD", quoteCurrency: "THB" });
             return rates;
           } catch (error) {
+            if (rateSnapshots.get(rateDate) === loadRates) rateSnapshots.delete(rateDate);
             if (signal?.aborted) throw error;
             if (!manualFallbackEnabled) throw new ExchangeRateUnavailableError({ rateDate, baseCurrency: "USD", quoteCurrency: "THB", cause: error });
             return fallbackRates(rateDate);
@@ -149,7 +150,7 @@ export function createExchangeRateProvider(options = {}) {
         if (!signal) rateSnapshots.set(rateDate, loadRates);
         else {
           const rates = await loadRates;
-          rateSnapshots.set(rateDate, Promise.resolve(rates));
+          if (!rates.source.startsWith("manual-fallback:")) rateSnapshots.set(rateDate, loadRates);
           return rates;
         }
       }

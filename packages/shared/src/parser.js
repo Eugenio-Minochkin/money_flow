@@ -5,6 +5,7 @@ import { toZonedIso } from "./time.js";
 const DEFAULT_MAX_LOCAL_AMOUNT = 1_000_000;
 
 const SYMBOL_CURRENCIES = new Set(["$", "฿", "₽", "€", "₾", "¥", "₹"]);
+const CURRENCY_ALIASES = new Set(currencyRecognitionAliases());
 const DATE_WORDS = [
   "сегодня",
   "вчера",
@@ -175,7 +176,7 @@ function parsePart(part, now, defaultCurrency, timeZone, maxLocalAmount, require
 
 function findAmountMatches(part) {
   const matches = [];
-  const pattern = /(?<![\p{L}\d.,])([$฿₽€₾])?\s*(\d[\d\s\u00a0.,]*)([kк](?=$|[\s.,;:!?…$฿₽€₾]))?\s*([$฿₽€₾])?/giu;
+  const pattern = /(?<![\p{L}\d.,])([$฿₽€₾₹])?\s*(\d[\d\s\u00a0.,]*)([kк](?=$|[\s.,;:!?…$฿₽€₾₹]))?\s*([$฿₽€₾₹])?/giu;
   for (const match of part.matchAll(pattern)) {
     const rawAmount = match[2].trim();
     if (!rawAmount || !amountShapeIsSupported(rawAmount)) {
@@ -235,7 +236,7 @@ function startsWithAmountLike(part) {
   if (/^\d/u.test(text)) return true;
   const tokens = tokenizeWords(text);
   const parsed = parseRussianNumberSequence(tokens, 0);
-  return Boolean(parsed && isCurrencyAlias(tokens[parsed.nextIndex]));
+  return Boolean(parsed && startsWithCurrency(tokens, parsed.nextIndex));
 }
 
 function normalizePartAmountWords(part) {
@@ -332,7 +333,13 @@ function parseRussianNumberSequence(tokens, start, forcedEnd = null) {
 
 function isCurrencyOnlyPart(value) {
   const tokens = tokenizeWords(value);
-  return tokens.length === 1 && isCurrencyAlias(tokens[0]);
+  return CURRENCY_ALIASES.has(normalizeCurrencyToken(tokens.join(" ")));
+}
+
+function startsWithCurrency(tokens, index) {
+  return isCurrencyAlias(tokens[index])
+    || CURRENCY_ALIASES.has(normalizeCurrencyToken(tokens.slice(index, index + 2).join(" ")))
+    || CURRENCY_ALIASES.has(normalizeCurrencyToken(tokens.slice(index, index + 3).join(" ")));
 }
 
 function findRussianThousandsIndex(tokens, start, end) {
@@ -382,7 +389,7 @@ function containsRussianAmountWordSequence(value) {
 }
 
 function russianNumberSpanLooksLikeAmount(tokens, start, end) {
-  if (isCurrencyAlias(tokens[end])) return true;
+  if (startsWithCurrency(tokens, end)) return true;
   if (end === tokens.length && start > 0 && !isRussianNumberWord(tokens[start - 1])) return true;
   if (["за", "for"].includes(normalizeWordToken(tokens[end]))) return true;
   return false;
@@ -426,16 +433,17 @@ function isSmallBareIntegerWithoutCurrency(part, amountMatch) {
   if (!/^\d+$/.test(amountMatch.rawAmount)) return false;
   const amount = Number(amountMatch.rawAmount);
   if (!Number.isInteger(amount) || amount >= 10) return false;
+  if (startsWithCurrency(tokenizeWords(part.slice(amountMatch.end)), 0)) return false;
   return part.slice(0, amountMatch.start).trim() === ""
     && cleanDescription(part.slice(amountMatch.end)) !== "";
 }
 
 function cleanDescription(value) {
-  let text = String(value ?? "").toLowerCase().replaceAll("ё", "е");
+  let text = String(value ?? "").toLowerCase().replaceAll("ё", "е").replace(/\s+/gu, " ");
   for (const word of DATE_WORDS) {
     text = text.replace(new RegExp(`(?<![\\p{L}\\p{N}])${escapeRegExp(word)}(?![\\p{L}\\p{N}])`, "giu"), " ");
   }
-  for (const token of currencyRecognitionAliases()) {
+  for (const token of CURRENCY_ALIASES) {
     if (SYMBOL_CURRENCIES.has(token)) continue;
     text = text.replace(new RegExp(`(?<![\\p{L}\\p{N}])${escapeRegExp(token)}(?![\\p{L}\\p{N}])`, "giu"), " ");
   }

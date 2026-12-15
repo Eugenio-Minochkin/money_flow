@@ -154,6 +154,24 @@ test("same-currency pair returns one without DB or provider access", async () =>
   assert.equal(fetches, 0);
 });
 
+test("an outage cannot poison the INR rate snapshot for the rest of the date", async () => {
+  for (const manualFallbackEnabled of [true, false]) {
+    for (const signal of [null, new AbortController().signal]) {
+      let calls = 0;
+      const provider = createExchangeRateProvider({ manualFallbackEnabled, async fetchImpl() {
+        if (++calls <= 2) return { ok: false };
+        return { ok: true, json: async () => ({ rates: { THB: 40, INR: 80 } }) };
+      } });
+      const read = () => provider.ratesFor("2026-06-02", { signal });
+      if (manualFallbackEnabled) assert.equal((await read()).INR, undefined);
+      else await assert.rejects(read, { code: "exchange_rate_unavailable" });
+      assert.equal((await read()).INR?.THB, 0.5);
+      assert.equal((await read()).INR?.THB, 0.5);
+      assert.equal(calls, 3);
+    }
+  }
+});
+
 test("exact DB pair-date cache hit does not call external provider", async () => {
   let fetches = 0;
   const store = createRateStore([

@@ -1939,7 +1939,7 @@ function isOnboardingActive(user) {
 async function handleBudgetSetupMessage({ text, user, repository, token, chatId, miniAppUrl, telegramUserId, telegramClient, now, trace }) {
   const language = user.interface_language ?? "en";
   const data = normalizeOnboardingData(user.onboarding_data);
-  const currency = parseCurrencyFromText(text) ?? data.currency ?? null;
+  const currency = parseCurrencyFromText(text, data.currency);
   const amount = parseSingleAmount(text, currency ?? user.base_currency ?? "THB");
   const monthlyBudgetAmount = amount?.amount ?? data.monthlyBudgetAmount ?? null;
 
@@ -2042,26 +2042,26 @@ function parseCurrency(text) {
     ["thai baht", "THB"], ["baht", "THB"], ["бат", "THB"], ["баты", "THB"],
     ["dollar", "USD"], ["usd", "USD"], ["доллар", "USD"], ["доллары", "USD"],
     ["rub", "RUB"], ["ruble", "RUB"], ["руб", "RUB"], ["рубль", "RUB"], ["рубли", "RUB"],
-    ["idr", "IDR"], ["rupiah", "IDR"], ["рупия", "IDR"], ["рупии", "IDR"], ["индонезийские рупии", "IDR"],
     ["eur", "EUR"], ["euro", "EUR"], ["евро", "EUR"],
     ["byn", "BYN"], ["белорусский рубль", "BYN"],
     ["gel", "GEL"], ["лари", "GEL"]
   ]);
   const direct = normalizeCurrency(value, null);
   if (SUPPORTED_CURRENCY_CODES.includes(direct)) return direct;
-  return aliases.get(value) ?? null;
+  return aliases.get(value) ?? recognizeCurrencyText(value).code ?? null;
 }
 
-function parseCurrencyFromText(text) {
+function parseCurrencyFromText(text, fallback = null) {
   const direct = parseCurrency(text);
   if (direct) return direct;
+  if (recognizeCurrencyText(text).kind !== "none") return null;
   const value = String(text ?? "").toLowerCase();
   const tokens = value.match(/[\p{L}\p{N}]+/gu) ?? [];
   for (const token of tokens) {
     const currency = parseCurrency(token);
     if (currency) return currency;
   }
-  return null;
+  return fallback;
 }
 
 function parseSingleAmount(text, defaultCurrency) {
@@ -4535,7 +4535,7 @@ function onboardingText(language, key, values = {}) {
         "Теперь отправь валюту и месячный бюджет одним сообщением: <b>THB 42000</b> или <b>USD 2000</b>."
       ].join("\n"),
       budgetSetupRetry: "Не понял валюту и месячный бюджет. Напиши, например: <b>THB 42000</b> или <b>USD 2000</b>.",
-      budgetSetupCurrencyMissing: "Бюджет понял. Теперь отправь валюту: <b>THB</b>, <b>USD</b>, <b>RUB</b>, <b>IDR</b>, <b>EUR</b>, <b>BYN</b> или <b>GEL</b>.",
+      budgetSetupCurrencyMissing: "Бюджет понял. Теперь напиши код валюты. Например, <b>THB</b>, <b>USD</b>, <b>RUB</b>, 🇮🇳 <b>INR</b> или 🇮🇩 <b>IDR</b>.",
       budgetSetupAmountMissing: `Ок, считаем в <b>${currency}</b>. Теперь отправь месячный бюджет, например: <b>42000</b> или <b>42k</b>.`,
       baseCurrency: [
         "Сначала быстро настроим учет.",
@@ -4576,7 +4576,7 @@ function onboardingText(language, key, values = {}) {
         "Now send your currency and monthly budget in one message, for example: <b>THB 42000</b> or <b>USD 2000</b>."
       ].join("\n"),
       budgetSetupRetry: "I did not understand the currency and monthly budget. Send, for example: <b>THB 42000</b> or <b>USD 2000</b>.",
-      budgetSetupCurrencyMissing: "Got the monthly budget. Now send the currency: <b>THB</b>, <b>USD</b>, <b>RUB</b>, <b>IDR</b>, <b>EUR</b>, <b>BYN</b>, or <b>GEL</b>.",
+      budgetSetupCurrencyMissing: "Got the monthly budget. Now send a currency code such as <b>THB</b>, <b>USD</b>, <b>RUB</b>, 🇮🇳 <b>INR</b> or 🇮🇩 <b>IDR</b>.",
       budgetSetupAmountMissing: `Good, I will count in <b>${currency}</b>. Now send your monthly budget, for example: <b>20000</b> or <b>20k</b>.`,
       baseCurrency: [
         "First, let's set up your account.",
