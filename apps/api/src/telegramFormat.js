@@ -103,6 +103,13 @@ function formatBudgetImpactMarker(value, language) {
   return "";
 }
 
+function travelMonthEquivalent(snapshot, language) {
+  const display = snapshot.display;
+  if (!snapshot.travelCurrency || !display?.currency || display.currency === snapshot.baseCurrency
+    || display.monthEstimateAvailable === false || !Number.isFinite(display.month)) return [];
+  return [`${t(language, "spent")} ≈ ${formatMoney(display.month, display.currency, language)}`];
+}
+
 export function formatSavedSummary(total, snapshot, options = {}) {
   const language = normalizeLanguage(options.language);
   if (!snapshot || typeof snapshot !== "object") {
@@ -156,6 +163,7 @@ export function formatSavedSummary(total, snapshot, options = {}) {
     "",
     `── <b>${t(language, "month")}</b> ──`,
     `📅 <b>${t(language, "spent")}:</b> ${formatMoney(snapshot.month, currency, language)} / ${formatMoney(snapshot.monthlyBudget, currency, language)}${progress}`,
+    ...travelMonthEquivalent(snapshot, language),
     `🧾 <b>${t(language, "reservedPlanned")}:</b> ${formatMoney(snapshot.plannedRemaining, currency, language)}`,
     `${Number(snapshot.freeRemaining) < 0 ? "🔴" : "🟢"} <b>${t(language, "freeAfterPlanned")}:</b> <b>${formatMoney(snapshot.freeRemaining, currency, language)}</b>`,
     "",
@@ -211,6 +219,7 @@ export function formatTotals(command, snapshot, options = {}) {
     const progress = snapshot.budgetProgressPercent == null ? "" : ` (${formatAmount(snapshot.budgetProgressPercent, language)}%)`;
     return [
       `📅 <b>${t(language, "month")}:</b> ${formatMoney(snapshot.month, currency, language)} / ${formatMoney(snapshot.monthlyBudget, currency, language)}${progress}`,
+      ...travelMonthEquivalent(snapshot, language),
       `🔮 <b>${t(language, "forecast")}:</b> ${formatMoney(snapshot.forecastMonthTotal ?? 0, currency, language)}`
     ].join("\n");
   }

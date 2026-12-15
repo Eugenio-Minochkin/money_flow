@@ -8,6 +8,8 @@ Follow [remote setup](REMOTE_DEVELOPMENT.md) once. On prepared Linux, `npm run t
 
 ## Expense Capture Reliability
 
+With a THB budget and USD display, save a THB purchase, choose INR in Settings → Currencies → Travel mode and try “кофе 200” in Telegram, Quick Capture and Siri. Check explicit USD, THB and IDR, mixed purchases, and review for “рупий”. Verify the full-month USD estimate against stored conversions and the THB fallback. End the trip from the dashboard, reload and check the THB default, existing drafts, earlier purchases and a second user's settings. Simulate a failed save and confirm the picker restores the last saved currency.
+
 Check “отель 350 индийских рупии”, “кофе триста индонезийских рупий”, “такси ₹80” and a mixed THB/INR/USD message. Bare “рупии” must offer INR and IDR without Smart Save or a model guess. Retry after a simulated provider outage with the same date and verify INR becomes available without restarting the server.
 
 Run the browser regressions for Siri setup with an expired key, missing iCloud link, blocked link opener and a delayed preparation that finishes after closing the sheet. On iPhone also check import with a fresh key and the manual copy path. Never include a key in screenshots.

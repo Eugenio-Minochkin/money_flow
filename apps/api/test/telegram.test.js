@@ -464,6 +464,29 @@ test("queued voice transcripts create the expected GEL expense through the real 
   }
 });
 
+test("travel mode applies to voice and requires review if the currency changes while parsing", async () => {
+  for (const changeDuringParse of [false, true]) {
+    const repo = fakeRepository();
+    repo.user = { ...repo.user, base_currency: "THB", travel_currency: "INR" };
+    const parser = createExpenseParser();
+    const bot = createTelegramBot({
+      token: "test-token", miniAppUrl: "http://localhost:3000", repository: repo,
+      expenseParser: { async parse(text, options) {
+        if (changeDuringParse) repo.user = { ...repo.user, travel_currency: null };
+        return parser.parse(text, options);
+      } },
+      voiceTranscriber: { isConfigured: () => true, async transcribeTelegramVoice() { return "кофе двести"; } },
+      telegramClient: captureTelegramClient([])
+    });
+    await bot.handleUpdate({
+      message: { message_id: 701, chat: { id: 10 }, from: { id: 100 }, voice: { file_id: "voice-travel", mime_type: "audio/ogg" } }
+    });
+    assert.equal(repo.draftItems[0].amount, 200);
+    assert.equal(repo.draftItems[0].currency, "INR");
+    assert.equal(repo.draftItems[0].needs_review, changeDuringParse);
+  }
+});
+
 test("queued voice with an ambiguous currency stays a review draft and records that state", async () => {
   const repo = fakeRepository();
   const messages = [];

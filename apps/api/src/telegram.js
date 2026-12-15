@@ -16,7 +16,7 @@ import { formatAdminMessageParts } from "./adminStatsService.js";
 import { formatProductStatsSections } from "./productStatsService.js";
 import { formatTechnicalStatsSections } from "./technicalStatsService.js";
 import { createExpenseExportService } from "./expenseExportService.js";
-import { createTelegramExpenseDraft, ExpenseTextNotRecognizedError } from "./expenseDraftService.js";
+import { createTelegramExpenseDraft, expenseInputCurrency, ExpenseTextNotRecognizedError } from "./expenseDraftService.js";
 import { createTelegramJobQueue } from "./telegramJobQueue.js";
 import { createTelegramJobDeliveryState, markTelegramJobFinancialResultCommitted, markTelegramJobTerminalResponse, retainTelegramJobCommittedResult, shouldNotifyTelegramJobFailure } from "./telegramJobOutcome.js";
 import { deadlineSignal } from "./deadlineSignal.js";
@@ -501,7 +501,7 @@ async function handleMessage({ update, repository, token, miniAppUrl, expensePar
   let localEvaluation = null;
   if (inputType === "text" && rawText && !commandText?.startsWith("/")) {
     try {
-      const parsedLocal = parseExpenseText(rawText, { now: currentNow, defaultCurrency: user.base_currency ?? "THB", timeZone: user.timezone });
+      const parsedLocal = parseExpenseText(rawText, { now: currentNow, defaultCurrency: expenseInputCurrency(user), timeZone: user.timezone });
       localEvaluation = evaluateLocalFastPath({ text: rawText, localResult: parsedLocal });
     } catch {}
   }
@@ -1150,7 +1150,9 @@ export async function processQueuedMessage({ message, from, user, rawText, hasVo
             await acquireFinancialMutation();
             const currentUser = await repository.getUserByTelegramId?.(from.id);
             if (typeof repository.getUserByTelegramId === "function" && !currentUser) throw new Error("telegram_user_missing_after_parse");
-            const staleCurrency = Boolean(currentUser && currentUser.base_currency !== user.base_currency && recognizeCurrencyText(text).kind !== "exact");
+            const staleCurrency = currentUser
+              && (currentUser.base_currency !== user.base_currency || expenseInputCurrency(currentUser) !== expenseInputCurrency(user))
+              && recognizeCurrencyText(text).kind !== "exact";
             if (currentUser) user = currentUser;
             trace.start("db_save");
             return staleCurrency ? { items: items.map((item) => ({ ...item, needs_review: true })) } : undefined;

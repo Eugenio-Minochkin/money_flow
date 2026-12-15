@@ -42,7 +42,7 @@ test.before(async () => {
   const applied = await pool.query("SELECT filename FROM schema_migrations ORDER BY filename");
   assert.deepEqual(
     applied.rows.map((row) => row.filename),
-    ["001_initial.sql", "002_draft_confirm_flow.sql", "003_budget_topups.sql", "004_report_deliveries.sql", "005_exchange_rates.sql", "006_feedback.sql", "007_account_deletion.sql", "008_product_analytics.sql", "009_telegram_expense_editor.sql", "010_telegram_editor_prompt_message.sql", "011_planned_expense_disabled_at.sql", "012_planned_expense_starts_on.sql", "013_planned_payment_reminders.sql", "014_quick_access_tokens.sql", "015_quick_capture_safety.sql", "016_quick_access_token_single_active.sql", "017_telegram_expense_capture_safety.sql", "018_display_currency_follows_base.sql", "019_paid_provider_usage.sql", "020_expense_evidence_imports.sql", "021_expense_evidence_sessions.sql", "022_telegram_capture_inbox.sql", "023_telegram_capture_terminal_failures.sql", "024_paid_provider_image_analysis.sql", "025_report_delivery_recovery.sql", "026_category_memory_lookup.sql"]
+    ["001_initial.sql", "002_draft_confirm_flow.sql", "003_budget_topups.sql", "004_report_deliveries.sql", "005_exchange_rates.sql", "006_feedback.sql", "007_account_deletion.sql", "008_product_analytics.sql", "009_telegram_expense_editor.sql", "010_telegram_editor_prompt_message.sql", "011_planned_expense_disabled_at.sql", "012_planned_expense_starts_on.sql", "013_planned_payment_reminders.sql", "014_quick_access_tokens.sql", "015_quick_capture_safety.sql", "016_quick_access_token_single_active.sql", "017_telegram_expense_capture_safety.sql", "018_display_currency_follows_base.sql", "019_paid_provider_usage.sql", "020_expense_evidence_imports.sql", "021_expense_evidence_sessions.sql", "022_telegram_capture_inbox.sql", "023_telegram_capture_terminal_failures.sql", "024_paid_provider_image_analysis.sql", "025_report_delivery_recovery.sql", "026_category_memory_lookup.sql", "027_travel_currency.sql"]
   );
 
   const sessions = await pool.query(`
@@ -1317,6 +1317,43 @@ test("saveDraftAsExpense completes with a one-connection pool", async () => {
     assert.equal(limitedPool.idleCount, 1);
   } finally {
     await limitedPool.end();
+  }
+});
+
+test("travel mode is personal and preserves a mixed month, drafts and budget when switched off", async () => {
+  const owner = await createSmokeUser(990821);
+  const other = await createSmokeUser(990822);
+  const travelRepo = createRepository(pool, { exchangeRates: {
+    async ratesFor() { return { INR: { THB: 0.4 }, USD: { THB: 32 }, source: "smoke" }; }
+  } });
+  const now = new Date("2026-06-24T08:00:00Z");
+  assert.equal(owner.travel_currency, null);
+  await saveExpense(owner.id, owner.telegram_user_id, { amount: 653 });
+  await travelRepo.updateTravelCurrency(owner.telegram_user_id, "INR");
+  const active = await travelRepo.getUserByTelegramId(owner.telegram_user_id);
+  assert.equal(active.travel_currency, "INR");
+  assert.equal((await travelRepo.getUserByTelegramId(other.telegram_user_id)).travel_currency, null);
+  const draft = await travelRepo.createDraft(owner.id, "coffee 200", [
+    expenseItem({ amount: 200, currency: active.travel_currency })
+  ]);
+  await travelRepo.updateTravelCurrency(owner.telegram_user_id, null);
+  const saved = await travelRepo.saveDraftAsExpense(draft.id, owner.telegram_user_id);
+  assert.equal(saved.expenses[0].currency_original, "INR");
+  assert.equal(Number(saved.expenses[0].amount_base), 80);
+  const usd = await travelRepo.createDraft(owner.id, "taxi 5 USD", [expenseItem({ amount: 5, currency: "USD" })]);
+  await travelRepo.saveDraftAsExpense(usd.id, owner.telegram_user_id);
+  for (const currency of [null, "IDR", null]) {
+    await travelRepo.updateTravelCurrency(owner.telegram_user_id, currency);
+    const { user, snapshot } = await travelRepo.dashboard(owner.telegram_user_id, now);
+    assert.equal(user.travel_currency, currency);
+    assert.equal(snapshot.travelCurrency ?? null, currency);
+    assert.equal(user.timezone, owner.timezone);
+    assert.equal(snapshot.baseCurrency, "THB");
+    assert.equal(snapshot.monthlyBudget, 45000);
+    assert.equal(snapshot.month, 893);
+    assert.equal(snapshot.display.currency, "USD");
+    assert.equal(snapshot.display.month, 27.5);
+    assert.notEqual(snapshot.display.monthEstimateAvailable, false);
   }
 });
 

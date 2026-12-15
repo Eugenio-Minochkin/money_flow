@@ -1,4 +1,9 @@
 import { normalizeVoiceMoneyTranscript } from "./voiceMoneyNormalization.js";
+import { normalizeCurrency } from "../../../packages/shared/src/currencies.js";
+
+export function expenseInputCurrency(user) {
+  return normalizeCurrency(user.travel_currency, user.base_currency ?? "THB");
+}
 
 export class ExpenseTextNotRecognizedError extends Error {
   constructor() {
@@ -171,7 +176,8 @@ async function createShortcutExpenseDraftOnce({ user, tokenId, clientRequestId, 
 async function parseExpenseItems({ user, text, expenseParser, parserOptions = {} }) {
   const parsed = await expenseParser.parse(text, {
     userId: user.id,
-    defaultCurrency: user.base_currency ?? "THB",
+    defaultCurrency: expenseInputCurrency(user),
+    travelMode: Boolean(user.travel_currency),
     timeZone: user.timezone,
     ...parserOptions,
     usageUserId: user.id

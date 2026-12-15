@@ -12,6 +12,7 @@ The product should feel simple, fast, and light: a user records expenses in the 
 - Independent text expenses can parse concurrently, but saves and terminal replies follow admission order. A later ready result waits until the earlier result or controlled error has been finalized. Each result stays linked to its own input; commands, editing and other stateful actions preserve their order.
 - Make expense capture quick through text, voice, and optional image evidence: a single bank-history screenshot, receipt, completed payment confirmation, or a short multi-image catch-up session that remains review-first.
 - Travellers can name Indian or Indonesian rupees in an expense without changing the budget currency. Telegram shows currency codes with available flags when the country needs clarification.
+- Travel mode lets a user say “coffee 200” in India with INR as the input currency, keep a THB budget and see an estimated USD total for the full month. Ending the trip restores the usual input currency. Each person chooses when to enable or end a trip.
 - Use confirmation before saving parsed expenses so the user stays in control.
 - Keep the Mini App dashboard focused on budget state, recent movement, and immediate next actions.
 - Allow simple one-off budget top-ups when extra money arrives during the month, without turning the product into income accounting.

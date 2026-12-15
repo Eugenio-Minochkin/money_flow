@@ -2,6 +2,7 @@ import { buildDashboardRequestPath, createApiClient, isOnboardingDashboardRespon
 import { categories, categoryColor, categoryLabel } from "./categories.js";
 import { categoryIconSvg } from "./categoryIcons.js";
 import { currencyOptions } from "./currencies.js";
+import { findCurrency } from "../../../packages/shared/src/currencies.js";
 import { resolveDraftSaveResponse, classifyConfirmOutcome } from "./draftSave.js";
 import { activatePreparedShortcut, handoffPreparedShortcut, prepareShortcutSetup } from "./quickAccessSetup.js";
 import { collectQuickCaptureReviewItems, needsCurrencyChoice, quickCaptureItemNeedsReview } from "./quickCaptureReview.js";
@@ -635,6 +636,37 @@ document.querySelector("#settingsForm")?.addEventListener("submit", (event) => e
 for (const selector of ["#baseCurrencyInput", "#displayCurrencyInput", "#displayCurrencyFollowsBaseInput", "#dailyReminderInput", "#timezoneInput"]) {
   document.querySelector(selector)?.addEventListener("change", scheduleSettingsAutosave);
 }
+const travelInput = document.querySelector("#travelCurrencyInput");
+const travelSearch = document.querySelector("#travelCurrencySearch");
+const travelPicker = document.querySelector("#travelCurrencyPicker");
+const endTravelButton = document.querySelector("#endTravelButton");
+document.querySelector("#travelStatus").addEventListener("click", () => {
+  switchTab("settings");
+  travelPicker.open = true;
+  travelPicker.scrollIntoView({ block: "center" });
+});
+travelSearch.addEventListener("input", () => renderTravelOptions(travelInput.value));
+travelInput.addEventListener("change", () => saveTravelCurrency(travelInput.value || null));
+endTravelButton.addEventListener("click", () => saveTravelCurrency(null));
+
+async function saveTravelCurrency(travelCurrency) {
+  endTravelButton.disabled = travelSearch.disabled = travelInput.disabled = true;
+  try {
+    const result = await api("/api/settings/travel-currency", {
+      method: "PATCH", body: { telegramUserId, travelCurrency }
+    });
+    dashboardState.user.travel_currency = result.travelCurrency;
+    travelPicker.open = false;
+    showToast(t("toast.settingsSaved"));
+  } catch {
+    showToast(t("toast.settingsSaveFailed"));
+  } finally {
+    endTravelButton.disabled = travelSearch.disabled = travelInput.disabled = false;
+    travelSearch.value = "";
+    renderTravelMode(dashboardState.snapshot);
+  }
+}
+
 for (const picker of document.querySelectorAll(".currency-picker")) {
   picker.addEventListener("toggle", () => {
     if (picker.open) return;
@@ -642,7 +674,8 @@ for (const picker of document.querySelectorAll(".currency-picker")) {
     const search = picker.querySelector('input[type="search"]');
     if (!field || !search) return;
     search.value = "";
-    field.innerHTML = currencyOptions(field.value, option);
+    if (field === travelInput) renderTravelOptions(field.value);
+    else field.innerHTML = currencyOptions(field.value, option);
     updateCurrencyPickerSummaries();
   });
 }
@@ -795,6 +828,7 @@ function reportStartupTimings(timings) {
 
 async function loadDashboard() {
   if (accountDeleted) return;
+  const travelAtStart = dashboardState?.user?.travel_currency;
   markStartup("dashboard_request_start");
   const data = await api(buildDashboardRequestPath(telegramUserId, window.location.search));
   markStartup("dashboard_response_received");
@@ -804,6 +838,10 @@ async function loadDashboard() {
     return data;
   }
   document.querySelector("#openQuickEntryButton")?.classList.remove("hidden");
+  // A settings refresh started before the trip change can arrive after the PATCH.
+  if (dashboardState?.user && dashboardState.user.travel_currency !== travelAtStart) {
+    data.user.travel_currency = dashboardState.user.travel_currency;
+  }
   dashboardState = data;
   setBaseCurrency(data.user?.base_currency ?? data.snapshot?.baseCurrency ?? "THB");
   if (!preserveSettingsControlsDuringRefresh) renderSettings(data.user);
@@ -1492,7 +1530,32 @@ function installTabSwipeNavigation() {
   }, { passive: true });
 }
 
+function renderTravelOptions(selected) {
+  const search = travelSearch.value.trim().toLowerCase();
+  const aliases = { "индия": "INR", "индонезия": "IDR", "indonesia": "IDR" };
+  const query = Object.hasOwn(aliases, search) ? aliases[search] : search;
+  const localizedOption = code => option(code, selected, `${code} — ${findCurrency(code).name[currentLanguage]}`);
+  travelInput.innerHTML = option("", selected, t("settings.travelOff")) + currencyOptions(selected, localizedOption, query);
+}
+
+function renderTravelMode(snapshot) {
+  const currency = dashboardState.user.travel_currency || "";
+  if (!travelInput.disabled) renderTravelOptions(currency);
+  setText("#travelCurrencySummary", currency || t("settings.travelOff"));
+  endTravelButton.classList.toggle("hidden", !currency);
+  document.querySelector("#travelStatus").classList.toggle("hidden", !currency);
+  quickEntryText.placeholder = currency ? t("quickEntry.travelExample", { currency }) : t("quickEntry.placeholder");
+  if (!currency) return;
+  setText("#travelStatusLabel", t("dashboard.travel", { currency }));
+  const display = snapshot.display;
+  const showMonth = display?.currency && display.currency !== snapshot.baseCurrency
+    && display.monthEstimateAvailable !== false && Number.isFinite(display.month);
+  document.querySelector("#travelMonth").classList.toggle("hidden", !showMonth);
+  if (showMonth) setText("#travelMonthAmount", `≈ ${formatMoney(display.month, display.currency, { locale: currentLanguage })}`);
+}
+
 function renderSnapshot(snapshot) {
+  renderTravelMode(snapshot);
   setBaseCurrency(snapshot.baseCurrency ?? dashboardState?.user?.base_currency ?? "THB");
   const heroMetric = buildHeroMetric(snapshot, {
     t,

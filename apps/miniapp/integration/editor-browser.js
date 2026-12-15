@@ -60,6 +60,56 @@ async function openApp(t, { query = "", device = "America/New_York", profile = "
   return page;
 }
 
+test("travel mode saves independently, shows the month equivalent and restores a failed change", async t => {
+  let travel = null;
+  const writes = [];
+  const page = await openApp(t, { query: "view=settings", api: async (path, route) => {
+    if (path === "/api/dashboard") {
+      await route.fulfill({ json: {
+        user: { base_currency: "THB", display_currency: "USD", travel_currency: travel, interface_language: "ru" },
+        snapshot: { baseCurrency: "THB", month: 400, monthlyBudget: 800, display: { currency: "USD", month: 12.5 } }
+      } });
+    } else if (path.startsWith("/api/settings")) {
+      const body = route.request().postDataJSON();
+      writes.push([path, route.request().method(), body]);
+      if (body.travelCurrency === "IDR") await route.fulfill({ status: 500, json: { error: "failed" } });
+      else {
+        travel = body.travelCurrency;
+        await route.fulfill({ json: { travelCurrency: travel } });
+      }
+    } else return false;
+    return true;
+  } });
+  const picker = page.locator("#travelCurrencyPicker summary");
+  const select = page.locator("#travelCurrencyInput");
+  await picker.click();
+  assert.equal(await select.inputValue(), "");
+  await page.locator("#travelCurrencySearch").fill("Индия");
+  await select.selectOption("INR");
+  await page.locator("#travelCurrencySummary").filter({ hasText: "INR" }).waitFor();
+  assert.match(await select.locator("option:checked").textContent(), /^INR — индийская рупия$/i);
+  assert.equal(writes.length, 1);
+  assert.deepEqual(writes[0], ["/api/settings/travel-currency", "PATCH", { telegramUserId: "1", travelCurrency: "INR" }]);
+  await page.reload();
+  await page.locator('[data-tab="dashboard"]').click();
+  const trip = page.locator("#travelStatus");
+  await trip.waitFor();
+  assert.match(await trip.innerText(), /INR/);
+  assert.match(await trip.innerText(), /12[,.]50 USD/);
+  assert.match(await page.locator("#quickEntryText").getAttribute("placeholder"), /INR/);
+  await trip.click();
+  await select.selectOption("IDR");
+  await page.waitForFunction(() => document.querySelector("#travelCurrencyInput").value === "INR");
+  assert.equal(await page.locator("#baseCurrencyInput").inputValue(), "THB");
+  assert.equal(await page.locator("#displayCurrencyInput").inputValue(), "USD");
+  await page.locator("#endTravelButton").click();
+  await page.locator("#travelCurrencySummary").filter({ hasText: "Выключен" }).waitFor();
+  await page.locator('[data-tab="dashboard"]').click();
+  assert.equal(await trip.isVisible(), false);
+  assert.equal(writes.at(-1)[2].travelCurrency, null);
+  assert.doesNotMatch(await page.locator("#quickEntryText").getAttribute("placeholder"), /INR/);
+});
+
 test("Siri setup discards an expired preparation and can activate a fresh key", async t => {
   const activations = [];
   let prepared = 0;
