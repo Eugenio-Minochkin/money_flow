@@ -272,40 +272,40 @@
               <span class="reserve-summary__text">
                 <strong id="reserveSummaryTitle" data-i18n="reserve.settingsTitle">Резерв бюджета</strong>
                 <small id="reserveSummaryMeta"></small>
-                <small id="reserveSummaryDescription"></small>
               </span>
               <span class="reserve-summary__status">
                 <span id="reserveSummaryStatus" data-i18n="reserve.add">Добавить</span>
                 <span class="reserve-summary__chevron" aria-hidden="true">›</span>
               </span>
+              <small id="reserveSummaryDescription"></small>
             </button>
             <p class="reserve-summary__note hidden" id="reserveDisabledNote" data-i18n="reserve.disabledThisMonth">Резерв отключён на этот месяц</p>
+            <form class="form-stack nested-form hidden plan-reserve-form" id="reserveForm">
+              <label>
+                <span><span data-i18n="forms.amount">Сумма</span>, <span id="reserveCurrency"></span></span>
+                <input id="reserveAmountInput" type="number" min="1" step="1" inputmode="decimal" />
+              </label>
+              <label>
+                <span data-i18n="reserve.title">Название</span>
+                <input id="reserveTitleInput" type="text" />
+              </label>
+              <label class="toggle-setting">
+                <span data-i18n="reserve.repeatMonthly">Повторять каждый месяц</span>
+                <input id="reserveRecurringInput" type="checkbox" />
+              </label>
+              <label id="reserveScopeField">
+                <span data-i18n="reserve.scope">Область изменения</span>
+                <select id="reserveScopeInput">
+                  <option value="current" data-i18n="reserve.currentOnly">Только этот месяц</option>
+                  <option value="current_and_future" data-i18n="reserve.currentAndFuture">Этот и будущие месяцы</option>
+                </select>
+              </label>
+              <div class="button-row">
+                <button type="submit" data-i18n="reserve.save">Сохранить резерв</button>
+                <button type="button" class="danger-button" id="disableReserveButton" data-i18n="reserve.disable">Отключить резерв</button>
+              </div>
+            </form>
           </section>
-          <form class="form-stack nested-form hidden plan-reserve-form" id="reserveForm">
-            <label>
-              <span data-i18n="forms.amount">Сумма</span>
-              <input id="reserveAmountInput" type="number" min="1" step="1" inputmode="decimal" />
-            </label>
-            <label>
-              <span data-i18n="reserve.title">Название</span>
-              <input id="reserveTitleInput" type="text" />
-            </label>
-            <label class="toggle-setting">
-              <span data-i18n="reserve.repeatMonthly">Повторять каждый месяц</span>
-              <input id="reserveRecurringInput" type="checkbox" />
-            </label>
-            <label id="reserveScopeField">
-              <span data-i18n="reserve.scope">Область изменения</span>
-              <select id="reserveScopeInput">
-                <option value="current" data-i18n="reserve.currentOnly">Только этот месяц</option>
-                <option value="current_and_future" data-i18n="reserve.currentAndFuture">Этот и будущие месяцы</option>
-              </select>
-            </label>
-            <div class="button-row">
-              <button type="submit" data-i18n="reserve.save">Сохранить резерв</button>
-              <button type="button" class="danger-button" id="disableReserveButton" data-i18n="reserve.disable">Отключить резерв</button>
-            </div>
-          </form>
           <div class="expense-list" id="plannedExpenses"></div>
           <section class="planned-archive" id="plannedArchiveBlock">
             <button type="button" class="planned-archive__toggle" id="plannedArchiveToggle" aria-expanded="false" aria-controls="plannedArchiveContent">

@@ -12,6 +12,8 @@ With a THB budget and USD display, save a THB purchase, choose INR in Settings �
 
 In fullscreen Telegram on iPhone, pull down at the top of Plan, scroll Settings to the bottom and swipe between tabs. Check the bottom labels stay above the home indicator and the last row stays reachable. Open a currency search, dismiss the keyboard and check the viewport scale. Verify manual time zone selection after reload, the saved second currency after toggling budget-only display and separate Export and Privacy controls in both themes.
 
+Compare the first card across all four tabs at the top of the scroll area. At 320 and 390 CSS pixels, open the Plan explanation, expand the reserve, try different payment schedules and open the last paid item's menu. Check that controls stay inside their card, the reserve amount shows the budget currency, and the edit dialog clears both Telegram controls and the home indicator.
+
 Check “отель 350 индийских рупии”, “кофе триста индонезийских рупий”, “такси ₹80” and a mixed THB/INR/USD message. Bare “рупии” must offer INR and IDR without Smart Save or a model guess. Retry after a simulated provider outage with the same date and verify INR becomes available without restarting the server.
 
 Run the browser regressions for Siri setup with an expired key, missing iCloud link, blocked link opener and a delayed preparation that finishes after closing the sheet. On iPhone also check import with a fresh key and the manual copy path. Never include a key in screenshots.

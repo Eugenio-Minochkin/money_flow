@@ -13,6 +13,7 @@ In the Telegram HTML Widget for one saved expense, place the saved badge above t
 ## Dashboard
 
 - Keep the dashboard compact.
+- Align the first card on Dashboard, History, Plan and Settings directly below the shared Telegram-safe top padding. Apply extra spacing only between cards.
 - Show budget state clearly before adding secondary analytics.
 - Keep the hero state, amount, progress, and decorative ribbon synchronized. Distinguish a daily overrun, a monthly budget overrun, and a shortfall after scheduled payments.
 - Keep the three recent-expense rows directly editable, with the section action opening full History.
@@ -49,7 +50,8 @@ In the Telegram HTML Widget for one saved expense, place the saved badge above t
 
 - Use the same category avatar, amount hierarchy, radius, and compact density as expense rows. The information surface opens the shared editor; Pay remains a separate direct primary action.
 - Always show a text status in addition to color. Paid is positive, future unpaid is a softer warning, and overdue unpaid gets the strongest danger treatment; recurring progress remains explicit.
-- Fully paid plans must not expose an active Pay action. Keep existing undo and disable actions in their established overflow flow.
+- For fully paid plans show the status once in place of Pay. Expand the menu inside the card so Undo and Disable remain reachable on the last payment.
+- Keep the reserve fields and save action together with the reserve summary. Show the budget currency next to the amount. Give long payment fields their own row on narrow screens.
 
 ## Planned Payment Archive
 

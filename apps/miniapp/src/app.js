@@ -1816,6 +1816,7 @@ function renderReserveSettings() {
   setOptionalText("#reserveSummaryMeta", view.meta);
   setOptionalText("#reserveSummaryDescription", view.description);
   setOptionalText("#reserveSummaryStatus", view.status);
+  setOptionalText("#reserveCurrency", currency);
 
   const summaryButton = document.querySelector("#reserveSummaryButton");
   summaryButton?.setAttribute("aria-expanded", String(view.isExpanded));
@@ -2304,8 +2305,8 @@ function renderPlannedForm(item = {}, { mode = "create", sourcePlannedExpenseId 
   const startsOn = mode === "recreate" ? localDateKeyInTimeZone(new Date(), userTimeZone()) : null;
   const sourceDueDate = item.due_date ? String(item.due_date).slice(0, 10) : "";
   const dueDate = mode === "recreate" && sourceDueDate <= startsOn ? "" : sourceDueDate;
-  const title = mode === "recreate" ? t("plan.createAgain") : mode === "edit" ? t("plan.saveExisting") : t("plan.addPlanned");
-  const submitLabel = mode === "recreate" ? t("plan.createAgain") : mode === "edit" ? t("plan.saveExisting") : t("plan.saveNew");
+  const title = mode === "recreate" ? t("plan.createAgain") : t("plan.paymentTitle");
+  const submitLabel = mode === "recreate" ? t("plan.createAgain") : t("plan.saveNew");
   const recreateSession = mode === "recreate" ? createPlannedRecreateSession() : null;
   const plannedTagsField = `
     <label>
@@ -2320,8 +2321,8 @@ function renderPlannedForm(item = {}, { mode = "create", sourcePlannedExpenseId 
     </details>
   ` : plannedTagsField;
   const plannedActions = mode === "edit" ? `
-    <button type="submit">${submitLabel}</button>
-    <button type="button" class="danger-button" data-disable-planned-edit>${t("plan.disableExisting")}</button>
+    <button type="submit" aria-label="${t("plan.saveExisting")}">${t("actions.save")}</button>
+    <button type="button" class="danger-button" data-disable-planned-edit aria-label="${t("plan.disableExisting")}">${t("actions.disable")}</button>
   ` : `
     <button type="submit">${submitLabel}</button>
     <button type="button" class="ghost-button" id="resetPlannedForm">${t("plan.reset")}</button>
@@ -2335,21 +2336,21 @@ function renderPlannedForm(item = {}, { mode = "create", sourcePlannedExpenseId 
         <input name="planned-starts_on" type="date" value="${startsOn}" min="${startsOn}" required />
       </label>
     ` : ""}
-    <div class="field-grid">
-      <label>
-        <span>${t("forms.description")}</span>
-        <input name="planned-description" value="${escapeAttribute(item.description ?? "")}" placeholder="${currentLanguage === "ru" ? "ChatGPT, аренда, английский" : "ChatGPT, rent, English"}" required />
-      </label>
+    <label>
+      <span>${t("forms.description")}</span>
+      <input name="planned-description" value="${escapeAttribute(item.description ?? "")}" placeholder="${currentLanguage === "ru" ? "ChatGPT, аренда, английский" : "ChatGPT, rent, English"}" required />
+    </label>
+    <div class="field-grid planned-form__money">
       <label>
         <span>${t("forms.amount")}</span>
         <input name="planned-amount" type="number" min="0.01" step="0.01" value="${item.amount ?? ""}" required />
       </label>
-    </div>
-    <div class="field-grid">
       <label>
         <span>${t("forms.currency")}</span>
-        <select name="planned-currency">${currencyOptions(plannedCurrency, option)}</select>
+        <select name="planned-currency">${settingsCurrencyOptions(plannedCurrency)}</select>
       </label>
+    </div>
+    <div class="field-grid">
       <label>
         <span>${t("plan.recurrence")}</span>
         <select name="planned-recurrence">
@@ -2358,12 +2359,6 @@ function renderPlannedForm(item = {}, { mode = "create", sourcePlannedExpenseId 
           ${option("twice_monthly", item.recurrence, t("plan.twiceMonthly"))}
           ${option("one_off", item.recurrence, t("plan.oneOff"))}
         </select>
-      </label>
-    </div>
-    <div class="field-grid">
-      <label>
-        <span>${t("forms.category")}</span>
-        <select name="planned-category_slug">${categories.map(([slug]) => option(slug, item.category_slug, categoryLabel(slug, currentLanguage))).join("")}</select>
       </label>
       <label data-recurrence-field="monthly">
         <span>${t("plan.dayOfMonth")}</span>
@@ -2382,6 +2377,10 @@ function renderPlannedForm(item = {}, { mode = "create", sourcePlannedExpenseId 
         <input name="planned-due_date" type="date" value="${dueDate}" />
       </label>
     </div>
+    <label>
+      <span>${t("forms.category")}</span>
+      <select name="planned-category_slug">${categories.map(([slug]) => option(slug, item.category_slug, categoryLabel(slug, currentLanguage))).join("")}</select>
+    </label>
     ${plannedTags}
     <div class="button-row edit-modal__actions">
       ${plannedActions}
@@ -2420,6 +2419,7 @@ function renderPlannedExpenses(items) {
     const status = plannedPaymentStatus(item, today);
     const paid = status === "paid";
     const progress = plannedPaymentProgressLabel(item, status, today);
+    const badge = `<span class="planned-expense-card__status planned-expense-card__status--${status}">${escapeHtml(progress)}</span>`;
     const undoButtons = paidPlannedPaymentUndoOccurrences(item)
       .map((occurrenceDate) => {
         const date = formatDateOnly(`${occurrenceDate}T12:00:00.000Z`, currentLanguage, "UTC");
@@ -2433,12 +2433,12 @@ function renderPlannedExpenses(items) {
         <span class="planned-expense-card__content">
           <strong>${escapeHtml(item.description)}</strong>
           <span class="planned-expense-card__meta">${recurrenceLabel(item)} · ${escapeHtml(categoryLabel(item.category_slug, currentLanguage))}</span>
-          <span class="planned-expense-card__status planned-expense-card__status--${status}">${escapeHtml(progress)}</span>
+          ${paid ? "" : badge}
         </span>
         <span class="planned-expense-card__amount">${formatMoney(item.amount, item.currency)}<em>${moneyDisplay(item.display?.amount, item.display?.currency)}</em></span>
       </button>
       <div class="planned-expense-card__actions">
-        <button type="button" data-pay-planned="${escapeAttribute(item.id)}"${paid ? " disabled" : ""}>${paid ? t("actions.paid") : t("actions.pay")}</button>
+        ${paid ? badge : `<button type="button" data-pay-planned="${escapeAttribute(item.id)}">${t("actions.pay")}</button>`}
         <details class="planned-expense-card__menu" data-planned-overflow>
           <summary aria-label="${escapeAttribute(t("plan.moreActions"))}">⋯</summary>
           <div class="planned-expense-card__overflow">
@@ -2463,7 +2463,7 @@ function openPlannedEditor(item) {
   renderPlannedForm(item, { mode: "edit" });
   openEditModal({
     form: document.querySelector("#plannedForm"),
-    titleText: t("plan.saveExisting"),
+    titleText: t("plan.paymentTitle"),
     onClose: closeAndResetPlannedForm
   });
 }
@@ -2601,6 +2601,11 @@ async function disablePlanned(item, button, { closeModal = false } = {}) {
 }
 
 function bindPlannedActions(container, items) {
+  container.querySelectorAll("[data-planned-overflow]").forEach((menu) => {
+    menu.addEventListener("toggle", () => {
+      if (menu.open) menu.scrollIntoView({ block: "nearest" });
+    });
+  });
   container.querySelectorAll("[data-edit-planned]").forEach((button) => {
     button.addEventListener("click", () => {
       const item = items.find((planned) => String(planned.id) === button.dataset.editPlanned);

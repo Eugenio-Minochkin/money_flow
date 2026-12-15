@@ -938,10 +938,10 @@ test("active planned cards share expense visuals while Pay stays direct and dest
   );
   assert.doesNotMatch(permanentActions, /actions\.edit/);
   assert.doesNotMatch(permanentActions, /data-delete-planned/);
-  assert.match(css, /\.planned-expense-card__actions\s*{[^}]*grid-template-columns:\s*minmax\(0,\s*1fr\) 40px/s);
+  assert.match(css, /\.planned-expense-card__actions\s*{[^}]*grid-template-columns:\s*minmax\(0,\s*1fr\) 44px/s);
   assert.match(css, /\.planned-expense-card__status--paid\s*{[^}]*color:\s*var\(--green\)/s);
   assert.match(css, /\.planned-expense-card__status--overdue\s*{[^}]*color:\s*var\(--red\)/s);
-  assert.match(css, /\.planned-expense-card__main\s*{[^}]*grid-template-columns:\s*38px minmax\(0,\s*1fr\) auto/s);
+  assert.match(css, /\.planned-expense-card__main\s*{[^}]*grid-template-columns:\s*38px minmax\(0,\s*1fr\) fit-content\(45%\)/s);
 });
 
 test("planned edit modal keeps only save and existing disable actions while create can still reset", async () => {
