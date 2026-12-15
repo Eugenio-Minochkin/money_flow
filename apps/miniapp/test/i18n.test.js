@@ -161,10 +161,10 @@ test("plan and reserve explanation keys stay in parity for Russian and English",
 });
 
 test("settings translations cover interface themes", () => {
-  assert.equal(createTranslator("ru")("settings.interfaceTheme"), "Тема интерфейса");
+  assert.equal(createTranslator("ru")("settings.interfaceTheme"), "Тема");
   assert.equal(createTranslator("ru")("settings.themeDark"), "Темная");
   assert.equal(createTranslator("ru")("settings.themeLight"), "Светлая");
-  assert.equal(createTranslator("en")("settings.interfaceTheme"), "Interface theme");
+  assert.equal(createTranslator("en")("settings.interfaceTheme"), "Theme");
   assert.equal(createTranslator("en")("settings.themeDark"), "Dark");
   assert.equal(createTranslator("en")("settings.themeLight"), "Light");
 });

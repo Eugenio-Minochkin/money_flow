@@ -165,13 +165,16 @@ const settingsSaveQueue = createSettingsSaveQueue({
     }
   }
 });
+const appShell = document.querySelector(".shell");
 const editModal = createEditModalController({
   modal: document.getElementById("editModal"),
   backdrop: document.getElementById("editModalBackdrop"),
   modalBody: document.getElementById("editModalBody"),
   title: document.getElementById("editModalTitle"),
   documentBody: document.body,
-  pageRoot: document.querySelector(".shell")
+  pageRoot: appShell,
+  getScrollY: () => appShell.scrollTop,
+  restoreScroll: top => { appShell.scrollTop = top; }
 });
 
 function disableTelegramVerticalSwipes() {
@@ -675,7 +678,7 @@ for (const picker of document.querySelectorAll(".currency-picker")) {
     if (!field || !search) return;
     search.value = "";
     if (field === travelInput) renderTravelOptions(field.value);
-    else field.innerHTML = currencyOptions(field.value, option);
+    else field.innerHTML = settingsCurrencyOptions(field.value);
     updateCurrencyPickerSummaries();
   });
 }
@@ -685,12 +688,13 @@ for (const [searchSelector, selectSelector] of [["#baseCurrencySearch", "#baseCu
     const select = document.querySelector(selectSelector);
     const selected = select?.value;
     if (!select || !selected) return;
-    select.innerHTML = currencyOptions(selected, option, event.target.value);
+    select.innerHTML = settingsCurrencyOptions(selected, event.target.value);
     select.value = selected;
   });
 }
 document.querySelector("#interfaceLanguageInput").addEventListener("change", (event) => {
   applyLanguage(event.target.value);
+  renderSettingsCurrencies(document.querySelector("#baseCurrencyInput").value, document.querySelector("#displayCurrencyInput").value);
   scheduleSettingsAutosave();
 });
 document.querySelector("#interfaceThemeInput").addEventListener("change", (event) => {
@@ -704,15 +708,16 @@ document.querySelector("#budgetInput")?.addEventListener("keydown", (event) => {
   event.currentTarget.blur();
 });
 document.querySelector("#detectTimezoneButton")?.addEventListener("click", detectTimezone);
-document.querySelector("#timezonePickerButton")?.addEventListener("click", () => document.querySelector("#timezonePicker")?.classList.toggle("hidden"));
+const timezonePickerButton = document.querySelector("#timezonePickerButton");
+timezonePickerButton.addEventListener("click", () => {
+  const hidden = document.querySelector("#timezonePicker").classList.toggle("hidden");
+  timezonePickerButton.setAttribute("aria-expanded", String(!hidden));
+});
 document.querySelector("#timezoneSearch")?.addEventListener("input", () => renderTimezoneOptions(document.querySelector("#timezoneInput")?.value));
 document.querySelector("#timezoneOptions")?.addEventListener("click", (event) => {
   const button = event.target.closest("button[data-timezone]");
   if (!button) return;
-  document.querySelector("#timezoneInput").value = button.dataset.timezone;
-  document.querySelector("#timezonePicker").classList.add("hidden");
-  renderTimezoneOptions();
-  scheduleSettingsAutosave();
+  selectTimezone(button.dataset.timezone);
 });
 document.querySelector("#openShortcutSetupButton")?.addEventListener("click", openShortcutSetup);
 document.querySelector("#closeShortcutSetupButton")?.addEventListener("click", closeShortcutSetup);
@@ -1379,6 +1384,7 @@ function switchTab(tab, { fromPager = false } = {}) {
   document.querySelector("#planTab").classList.toggle("hidden", tab !== "plan");
   document.querySelector("#historyTab").classList.toggle("hidden", tab !== "history");
   document.querySelector("#settingsTab").classList.toggle("hidden", tab !== "settings");
+  if (document.querySelector("[data-tab].active")?.dataset.tab !== tab) appShell.scrollTop = 0;
   document.querySelectorAll("[data-tab]").forEach((button) => {
     button.classList.toggle("active", button.dataset.tab === tab);
   });
@@ -1430,6 +1436,9 @@ function installTabSwipeNavigation() {
   function renderGesture(nextGesture) {
     const activePage = page(nextGesture.currentIndex);
     if (!activePage) return;
+    if (renderedNeighborIndex !== nextGesture.neighborIndex) {
+      pager.style.setProperty("--pager-scroll-top", `${appShell.scrollTop}px`);
+    }
     pager?.classList.add("is-dragging");
     document.body.classList.add("is-paging");
     activePage.classList.add("is-pager-current");
@@ -1530,27 +1539,31 @@ function installTabSwipeNavigation() {
   }, { passive: true });
 }
 
-function renderTravelOptions(selected) {
-  const search = travelSearch.value.trim().toLowerCase();
+function settingsCurrencyOptions(selected, search = "") {
+  const normalized = search.trim().toLowerCase();
   const aliases = { "индия": "INR", "индонезия": "IDR", "indonesia": "IDR" };
-  const query = Object.hasOwn(aliases, search) ? aliases[search] : search;
+  const query = Object.hasOwn(aliases, normalized) ? aliases[normalized] : normalized;
   const localizedOption = code => option(code, selected, `${code} — ${findCurrency(code).name[currentLanguage]}`);
-  travelInput.innerHTML = option("", selected, t("settings.travelOff")) + currencyOptions(selected, localizedOption, query);
+  return currencyOptions(selected, localizedOption, query);
+}
+
+function renderTravelOptions(selected) {
+  travelInput.innerHTML = option("", selected, t("settings.travelOff")) + settingsCurrencyOptions(selected, travelSearch.value);
 }
 
 function renderTravelMode(snapshot) {
   const currency = dashboardState.user.travel_currency || "";
   if (!travelInput.disabled) renderTravelOptions(currency);
-  setText("#travelCurrencySummary", currency || t("settings.travelOff"));
+  setText("#travelCurrencySummary", currency || t("settings.currencyOff"));
+  setText("#travelHint", currency ? t("settings.travelExample", { currency }) : t("settings.travelHint"));
   endTravelButton.classList.toggle("hidden", !currency);
   document.querySelector("#travelStatus").classList.toggle("hidden", !currency);
   quickEntryText.placeholder = currency ? t("quickEntry.travelExample", { currency }) : t("quickEntry.placeholder");
-  if (!currency) return;
   setText("#travelStatusLabel", t("dashboard.travel", { currency }));
   const display = snapshot.display;
-  const showMonth = display?.currency && display.currency !== snapshot.baseCurrency
+  const showMonth = currency && display?.currency && display.currency !== snapshot.baseCurrency
     && display.monthEstimateAvailable !== false && Number.isFinite(display.month);
-  document.querySelector("#travelMonth").classList.toggle("hidden", !showMonth);
+  document.querySelector("#travelMonth").hidden = !showMonth;
   if (showMonth) setText("#travelMonthAmount", `≈ ${formatMoney(display.month, display.currency, { locale: currentLanguage })}`);
 }
 
@@ -1748,13 +1761,7 @@ function renderSettingsControls(user) {
   if (showCurrentMonthBudgetOverride) {
     document.querySelector("#currentMonthBudgetInput").value = Math.round(Number(dashboardState.currentMonthBudget.amount));
   }
-  const baseCurrencyInput = document.querySelector("#baseCurrencyInput");
-  const displayCurrencyInput = document.querySelector("#displayCurrencyInput");
-  baseCurrencyInput.innerHTML = currencyOptions(user.base_currency ?? "THB", option, document.querySelector("#baseCurrencySearch")?.value);
-  displayCurrencyInput.innerHTML = currencyOptions(user.display_currency ?? "USD", option, document.querySelector("#displayCurrencySearch")?.value);
-  baseCurrencyInput.value = user.base_currency ?? "THB";
-  displayCurrencyInput.value = user.display_currency ?? "USD";
-  updateCurrencyPickerSummaries();
+  renderSettingsCurrencies(user.base_currency ?? "THB", user.display_currency ?? "USD");
   document.querySelector("#displayCurrencyFollowsBaseInput").checked = user.display_currency_follows_base === true;
   applyDisplayCurrencyFollowsBase();
   document.querySelector("#interfaceLanguageInput").value = currentLanguage;
@@ -2982,10 +2989,14 @@ function renderDeletedState() {
 }
 
 function detectTimezone() {
-  const input = document.querySelector("#timezoneInput");
-  if (!input) return;
-  input.value = detectBrowserTimeZone();
-  renderTimezoneOptions(input.value);
+  selectTimezone(detectBrowserTimeZone());
+}
+
+function selectTimezone(value) {
+  document.querySelector("#timezonePicker").classList.add("hidden");
+  timezonePickerButton.setAttribute("aria-expanded", "false");
+  document.querySelector("#timezoneSearch").value = "";
+  renderTimezoneOptions(value);
   scheduleSettingsAutosave();
 }
 
@@ -2998,8 +3009,7 @@ function renderTimezoneOptions(value) {
     .map((timeZone) => option(timeZone, selected, timeZone))
     .join("");
   input.value = selected;
-  const pickerButton = document.querySelector("#timezonePickerButton");
-  pickerButton.textContent = `${timeZoneOffsetLabel(selected)} · ${timeZoneCityLabel(selected)}`;
+  timezonePickerButton.textContent = `${timeZoneOffsetLabel(selected)} · ${timeZoneCityLabel(selected)}`;
   const options = document.querySelector("#timezoneOptions");
   if (options) options.innerHTML = zones.map((timeZone) => `<button type="button" class="timezone-picker__option" data-timezone="${escapeHtml(timeZone)}" role="option" aria-selected="${timeZone === selected}"><strong>${escapeHtml(`${timeZoneOffsetLabel(timeZone)} · ${timeZoneCityLabel(timeZone)}`)}</strong><small>${escapeHtml(timeZone)}</small></button>`).join("");
 }
@@ -3330,16 +3340,14 @@ function collectAutosaveSettingsState() {
 
 function restoreAutosaveControls(settings) {
   if (!settings) return;
-  document.querySelector("#baseCurrencyInput").value = settings.baseCurrency;
-  document.querySelector("#displayCurrencyInput").value = settings.displayCurrency;
-  updateCurrencyPickerSummaries();
+  applyLanguage(settings.interfaceLanguage);
+  renderSettingsCurrencies(settings.baseCurrency, settings.displayCurrency);
   document.querySelector("#displayCurrencyFollowsBaseInput").checked = settings.displayCurrencyFollowsBase === true;
   applyDisplayCurrencyFollowsBase();
   document.querySelector("#dailyReminderInput").checked = settings.dailyEntryReminderEnabled;
   document.querySelector("#interfaceLanguageInput").value = settings.interfaceLanguage;
   document.querySelector("#interfaceThemeInput").value = settings.interfaceTheme;
   renderTimezoneOptions(settings.timezone);
-  applyLanguage(settings.interfaceLanguage);
   applyTheme(settings.interfaceTheme);
 }
 
@@ -3352,11 +3360,18 @@ function applyDisplayCurrencyFollowsBase() {
   updateCurrencyPickerSummaries();
 }
 
+function renderSettingsCurrencies(base, display) {
+  document.querySelector("#baseCurrencyInput").innerHTML = settingsCurrencyOptions(base, document.querySelector("#baseCurrencySearch").value);
+  document.querySelector("#displayCurrencyInput").innerHTML = settingsCurrencyOptions(display, document.querySelector("#displayCurrencySearch").value);
+}
+
 function updateCurrencyPickerSummaries() {
-  const baseSummary = document.querySelector("#baseCurrencySummary");
-  const displaySummary = document.querySelector("#displayCurrencySummary");
-  if (baseSummary) baseSummary.textContent = document.querySelector("#baseCurrencyInput")?.value ?? "";
-  if (displaySummary) displaySummary.textContent = document.querySelector("#displayCurrencyInput")?.value ?? "";
+  const base = document.querySelector("#baseCurrencyInput").value;
+  const display = document.querySelector("#displayCurrencyInput").value;
+  const followsBase = document.querySelector("#displayCurrencyFollowsBaseInput").checked;
+  setText("#budgetCurrency", base);
+  setText("#baseCurrencySummary", base);
+  setText("#displayCurrencySummary", followsBase || base === display ? t("settings.currencyOff") : display);
 }
 
 function option(value, selected, label = value) {
@@ -3381,20 +3396,6 @@ function applyLanguage(language) {
     if (label) label.textContent = t(`screen.${button.dataset.tab}`);
     else button.textContent = t(`screen.${button.dataset.tab}`);
   });
-  setOptionalText("#settingsTab h2", t("settings.title"));
-  const labels = [
-    ["#budgetInput", "settings.monthlyBudget"],
-    ["#currentMonthBudgetInput", "settings.currentMonthBudget"],
-    ["#baseCurrencyInput", "settings.baseCurrency"],
-    ["#displayCurrencyInput", "settings.displayCurrency"],
-    ["#interfaceLanguageInput", "settings.interfaceLanguage"],
-    ["#interfaceThemeInput", "settings.interfaceTheme"],
-    ["#timezoneInput", "settings.timezone"]
-  ];
-  for (const [selector, key] of labels) {
-    const label = document.querySelector(selector)?.closest("label")?.querySelector("span");
-    if (label) label.textContent = t(key);
-  }
   renderReserveSettings();
   updateHistoryFilterChips();
   if (historyCalendarDraft) renderHistoryCalendar();

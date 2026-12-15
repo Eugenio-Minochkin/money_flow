@@ -70,27 +70,31 @@ body[data-theme="light"] {
 }
 
 body {
+  --tabs-bottom: max(10px, env(safe-area-inset-bottom, 0px), var(--tg-safe-area-inset-bottom, 0px), var(--tg-content-safe-area-inset-bottom, 0px));
+  --tabs-space: calc(78px + var(--tabs-bottom));
   margin: 0;
-  min-height: 100vh;
-  min-height: 100dvh;
-  overscroll-behavior-y: none;
+  height: 100vh;
+  height: 100dvh;
+  padding-top: max(env(safe-area-inset-top, 0px), var(--tg-safe-area-inset-top, 0px), calc(var(--tg-content-safe-area-inset-top, 0px) + var(--tg-fullscreen-control-extra-top, 0px)));
   color: var(--ink);
   font-family: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
 }
 
-html {
-  min-height: 100%;
-}
-
 html,
 body {
+  overflow: hidden;
+  overscroll-behavior: none;
   background: var(--bg);
 }
 
 .shell {
   width: min(100%, 812px);
+  height: calc(100% - var(--tabs-space));
+  overflow: hidden auto;
+  overscroll-behavior: none;
+  scroll-padding-block: 12px;
   margin: 0 auto;
-  padding: max(12px, var(--tg-content-safe-area-inset-top, var(--tg-safe-area-inset-top, 0px))) 16px calc(96px + max(0px, var(--tg-content-safe-area-inset-bottom, var(--tg-safe-area-inset-bottom, 0px))));
+  padding: 12px 16px 20px;
 }
 
 .topbar {
@@ -113,11 +117,9 @@ body {
 .quick-capture-review__item > span { color: var(--muted); font-size: 14px; }
 @keyframes quick-entry-spin { to { transform: rotate(360deg); } }
 
-body.edit-modal-open {
-  overflow: hidden;
-}
-
-body.shortcut-setup-open {
+body.edit-modal-open .shell,
+body.shortcut-setup-open .shell,
+body.history-date-sheet-open .shell {
   overflow: hidden;
 }
 
@@ -354,7 +356,7 @@ h2 {
   position: fixed;
   left: max(12px, calc((100vw - 812px) / 2 + 16px));
   right: max(12px, calc((100vw - 812px) / 2 + 16px));
-  bottom: max(10px, var(--tg-content-safe-area-inset-bottom, var(--tg-safe-area-inset-bottom, env(safe-area-inset-bottom))));
+  bottom: var(--tabs-bottom);
   z-index: 20;
   display: grid;
   grid-template-columns: repeat(5, minmax(0, 1fr));
@@ -366,17 +368,6 @@ h2 {
   padding: 5px;
   box-shadow: 0 -5px 18px rgb(75 58 42 / 8%);
   backdrop-filter: blur(10px);
-}
-
-.bottom-tabs::before {
-  content: "";
-  position: absolute;
-  left: -12px;
-  right: -12px;
-  bottom: -12px;
-  z-index: -1;
-  height: 92px;
-  background: linear-gradient(180deg, transparent, var(--bg) 45%);
 }
 
 .bottom-tabs .tab-button {
@@ -478,12 +469,6 @@ h2 {
   width: 100%;
 }
 
-#historyTab,
-#planTab,
-#settingsTab {
-  padding-top: var(--tg-fullscreen-control-extra-top, 0px);
-}
-
 .tab-page.is-pager-current,
 .tab-page.is-pager-neighbor {
   will-change: transform;
@@ -491,7 +476,7 @@ h2 {
 
 .tab-page.is-pager-neighbor {
   position: absolute;
-  inset: 0 0 auto;
+  inset: var(--pager-scroll-top, 0px) 0 auto;
   pointer-events: none;
 }
 
@@ -943,8 +928,8 @@ body[data-theme="dark"] .hero-metric__details-toggle::after {
   position: relative;
   display: flex;
   align-items: center;
-  min-height: calc(140px + var(--tg-fullscreen-control-extra-top, 0px));
-  padding: calc(22px + var(--tg-fullscreen-control-extra-top, 0px)) 16px 14px;
+  min-height: 140px;
+  padding: 22px 16px 14px;
 }
 
 .hero-metric__copy {
@@ -1174,7 +1159,7 @@ body[data-theme="dark"] .hero-metric__details-toggle::after {
 
 @media (max-width: 360px) {
   .hero-metric__summary {
-    min-height: calc(136px + var(--tg-fullscreen-control-extra-top, 0px));
+    min-height: 136px;
     padding-inline: 13px;
   }
 
@@ -1187,27 +1172,41 @@ body[data-theme="dark"] .hero-metric__details-toggle::after {
   }
 }
 
+.hero-metric__facts > #travelMonth[hidden] { display: none; }
+#travelMonthAmount { color: var(--usd); }
+
 .travel-status {
-  display: flex;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
   align-items: center;
   gap: 10px;
   width: 100%;
   margin-bottom: 12px;
-  border-radius: 14px;
+  padding: 12px 14px;
+  border-radius: 16px;
   background: var(--accent-soft);
-  color: var(--accent);
+  color: var(--ink);
   font-size: 14px;
   text-align: left;
 }
 
-.travel-status strong { white-space: nowrap; margin-right: auto; }
-.travel-status__month {
-  color: var(--ink);
-  font-size: 12px;
-  font-weight: 400;
-  text-align: right;
+.travel-status svg {
+  width: 22px;
+  fill: none;
+  stroke: var(--accent);
+  stroke-linejoin: round;
+  stroke-width: 1.8;
 }
-.travel-status__month b { display: block; font-size: 14px; }
+
+#travelStatusLabel {
+  display: block;
+  margin-top: 3px;
+  font-size: 13px;
+  line-height: 1.35;
+  font-weight: 450;
+}
+
+.travel-status__action { color: var(--accent); font-size: 13px; }
 
 .dashboard-disclosure {
   margin-top: 12px;
@@ -2368,123 +2367,231 @@ select {
   transform: translateX(20px);
 }
 
+.settings-layout,
 .settings-page {
   display: grid;
-  gap: 14px;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 18px;
 }
 
-#settingsTab .settings-page {
-  padding: 18px 16px 0;
+.settings-layout h2 {
+  font-size: 24px;
+  letter-spacing: -.025em;
 }
 
 .settings-section {
   display: grid;
-  gap: 8px;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 7px;
 }
 
 .settings-section-title {
-  margin: 0;
+  margin: 0 4px;
   color: var(--muted);
-  font-size: 13px;
-  font-weight: 700;
-  letter-spacing: 0;
+  font-size: 14px;
+  font-weight: 650;
 }
 
-#settingsTab .settings-section-title {
-  padding: 0 2px;
-  line-height: 1.25;
-}
-
-.settings-card {
-  display: grid;
-  gap: 12px;
+.settings-card,
+.danger-zone {
+  padding: 0 14px;
   border: 1px solid var(--line);
-  border-radius: 8px;
+  border-radius: 16px;
   background: var(--panel);
-  padding: 12px;
+  box-shadow: var(--shadow);
 }
 
-.settings-row {
-  display: grid;
-  grid-template-columns: minmax(120px, 1fr) minmax(160px, 1.4fr);
+.settings-card > :not(.hidden) ~ :not(.hidden) {
+  border-top: 1px solid var(--line);
+}
+
+.settings-row,
+.settings-card summary,
+.settings-toggle {
+  display: flex;
+  min-height: 52px;
   align-items: center;
-  gap: 12px;
+  justify-content: space-between;
+  gap: 10px;
+  color: var(--ink);
+  font-size: 15px;
+  font-weight: 550;
+  line-height: 1.35;
 }
 
 .settings-row--stacked {
   display: grid;
-  grid-template-columns: 1fr;
-  align-items: stretch;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 6px;
+  padding: 12px 0;
 }
 
-.currency-picker {
+.settings-row--stacked strong,
+.settings-toggle strong { font-weight: 600; }
+
+.settings-card .quick-access-entry { min-height: 44px; }
+
+.settings-layout input:not([type="checkbox"]),
+.settings-layout select {
   min-width: 0;
+  min-height: 44px;
+  font-size: 16px;
+}
+
+.settings-layout .ghost-button,
+.settings-layout .danger-button {
+  min-height: 44px;
+  font-size: 14px;
+}
+
+.settings-layout .ghost-button {
+  color: var(--accent);
+  background: var(--accent-soft);
+  border: 0;
+  border-radius: 12px;
+}
+
+.settings-budget {
+  padding: 9px 0;
+}
+
+.settings-budget__amount {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 48%;
+  max-width: 180px;
   border: 1px solid var(--line);
   border-radius: 12px;
-  background: var(--panel);
+  padding-right: 10px;
+  font-size: 13px;
+  color: var(--accent);
 }
 
-.currency-picker__summary {
-  display: flex;
-  min-height: 44px;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  padding: 10px 12px;
-  color: var(--ink);
+.settings-budget__amount input {
+  border: 0;
+  padding: 6px 0 6px 6px;
+  background: transparent;
+  text-align: right;
+  font-weight: 700;
+  appearance: textfield;
+}
+
+.settings-budget__amount input::-webkit-inner-spin-button { appearance: none; }
+
+.settings-card summary {
   cursor: pointer;
   list-style: none;
 }
 
-.currency-picker__summary::-webkit-details-marker { display: none; }
-.currency-picker__summary::after { content: "⌄"; color: var(--muted); }
-.currency-picker[open] .currency-picker__summary::after { content: "⌃"; }
-.currency-picker__summary strong { margin-left: auto; color: var(--accent); }
-.currency-picker__controls { grid-template-columns: minmax(0, 1fr); padding: 0 12px 12px; }
-.currency-picker__controls input,
-.currency-picker__controls select { min-width: 0; max-width: 100%; }
+.settings-card summary::-webkit-details-marker { display: none; }
+.settings-card summary::after,
+#timezonePickerButton::after {
+  content: "";
+  flex: none;
+  width: 7px;
+  height: 7px;
+  margin-right: 3px;
+  border: solid var(--muted);
+  border-width: 1.8px 1.8px 0 0;
+  transform: rotate(45deg);
+}
+.settings-card details[open] > summary::after,
+#timezonePickerButton[aria-expanded="true"]::after { transform: rotate(135deg); }
 
-.settings-hint {
+.currency-picker__summary strong {
+  margin-left: auto;
+  color: var(--accent);
+  font-size: 15px;
+  font-weight: 650;
+}
+
+.currency-picker__controls,
+.settings-export,
+.settings-data-privacy,
+.timezone-picker {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 10px;
+  padding-bottom: 14px;
+}
+
+.currency-picker__controls .currency-picker__controls { padding-bottom: 0; }
+
+.settings-hint,
+.settings-toggle small,
+.settings-row--stacked small {
   margin: 0;
   color: var(--muted);
-  font-size: 12px;
-  line-height: 1.35;
+  font-size: 13px;
+  font-weight: 400;
+  line-height: 1.45;
 }
 
 .settings-toggle {
+  cursor: pointer;
+  border: 0;
+  padding: 10px 0;
+  background: transparent;
+}
+
+.settings-toggle input { margin: 0; }
+
+.settings-row > select,
+#timezonePickerButton,
+#homeScreenBlock button {
+  width: auto;
+  padding: 0;
   border: 0;
   background: transparent;
-  padding: 0;
+  color: var(--accent);
+  text-align: right;
+  text-align-last: right;
+  font-size: 15px;
+  font-weight: 600;
 }
 
-.settings-export {
+.settings-export .button-row { margin: 0; }
+.settings-export button { flex: 1 1 auto; }
+
+#timezonePickerButton {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  min-height: 44px;
+  overflow-wrap: anywhere;
+}
+
+#quickAccessConfiguredBadge,
+#homeScreenAddedState {
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.timezone-picker__options {
+  max-height: 280px;
+  overflow-y: auto;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+}
+
+.timezone-picker__option {
   display: grid;
-  gap: 8px;
-  padding-top: 12px;
-  border-top: 1px solid var(--border);
+  width: 100%;
+  gap: 2px;
+  padding: 10px 12px;
+  border-radius: 0;
+  text-align: left;
+  font-size: 14px;
+  overflow-wrap: anywhere;
+  background: var(--panel);
+  color: var(--ink);
+  border-bottom: 1px solid var(--line);
 }
 
-.timezone-control {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
-  gap: 8px;
-}
-
-.timezone-picker { grid-column: 2; display: grid; gap: 8px; padding-top: 8px; }
-.timezone-picker__options { display: grid; max-height: 280px; overflow-y: auto; border: 1px solid var(--line); border-radius: 12px; }
-.timezone-picker__option { display: grid; gap: 2px; padding: 10px 12px; border-radius: 0; text-align: left; background: var(--panel); color: var(--ink); border-bottom: 1px solid var(--line); }
-.timezone-picker__option small { color: var(--muted); }
-
-.timezone-action {
-  min-height: 42px;
-  white-space: nowrap;
-}
-
-@media (max-width: 480px) {
-  #settingsTab .settings-page {
-    padding: 16px 14px 0;
-  }
-}
+.timezone-picker__option[aria-selected="true"] { background: var(--accent-soft); }
+.timezone-picker__option small { color: var(--muted); font-weight: 450; }
 
 button {
   min-height: 42px;
@@ -2527,11 +2634,6 @@ button:disabled {
   color: #fff;
 }
 
-.danger-zone {
-  margin: 18px 16px 0;
-  border-top: 1px solid var(--line);
-}
-
 .danger-zone__summary {
   display: flex;
   min-height: 54px;
@@ -2556,6 +2658,8 @@ button:disabled {
 
 .danger-zone__summary-copy {
   display: grid;
+  color: var(--red);
+  font-size: 15px;
   gap: 2px;
 }
 
@@ -2576,8 +2680,11 @@ button:disabled {
   transform: rotate(90deg);
 }
 
-.danger-zone[open] .danger-zone__card {
-  margin-top: 4px;
+.danger-zone__card {
+  display: grid;
+  padding: 0 0 14px;
+  border: 0;
+  box-shadow: none;
 }
 
 .danger-zone__label,
@@ -2619,13 +2726,6 @@ button:disabled {
   color: var(--ink);
   padding: 14px;
   line-height: 1.5;
-}
-
-@media (max-width: 480px) {
-  .danger-zone {
-    margin-right: 14px;
-    margin-left: 14px;
-  }
 }
 
 .button-row {
@@ -2743,23 +2843,6 @@ button:disabled {
   line-height: 1.45;
 }
 
-.settings-details {
-  border: 1px solid var(--line);
-  border-radius: 8px;
-  background: #fff;
-  padding: 10px 12px;
-}
-
-.settings-details summary {
-  color: var(--ink);
-  cursor: pointer;
-  font-weight: 850;
-}
-
-.settings-details label {
-  margin-top: 12px;
-}
-
 .hidden {
   display: none;
 }
@@ -2796,7 +2879,7 @@ button:disabled {
 .toast {
   position: fixed;
   left: 50%;
-  bottom: 18px;
+  bottom: var(--tabs-space);
   z-index: 20;
   width: min(calc(100% - 32px), 420px);
   transform: translateX(-50%);
@@ -2850,10 +2933,6 @@ button:disabled {
 }
 
 @media (max-width: 640px) {
-  .shell {
-    padding: max(14px, var(--tg-content-safe-area-inset-top, var(--tg-safe-area-inset-top, 0px))) 16px calc(96px + max(0px, var(--tg-content-safe-area-inset-bottom, var(--tg-safe-area-inset-bottom, 0px))));
-  }
-
   .tabs {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
@@ -2949,12 +3028,6 @@ button:disabled {
     height: 6px;
   }
 
-  .bottom-tabs {
-    bottom: max(8px, var(--tg-content-safe-area-inset-bottom, var(--tg-safe-area-inset-bottom, env(safe-area-inset-bottom))));
-    gap: 4px;
-    padding: 5px;
-  }
-
   .bottom-tabs .tab-button {
     min-height: 50px;
     font-size: 11px;
@@ -2988,14 +3061,17 @@ button:disabled {
   .planned-summary-card > strong {
     font-size: 22px;
   }
+}
 
-  .settings-row,
-  .timezone-control {
-    grid-template-columns: 1fr;
+@media (max-width: 360px) {
+  .bottom-tabs {
+    left: 5px;
+    right: 5px;
+    gap: 1px;
+    padding-inline: 2px;
   }
-
-  .timezone-picker { grid-column: 1; }
-
+  .bottom-tabs .tab-button { padding-inline: 0; font-size: 10px; }
+  .dashboard-card__label { overflow-wrap: anywhere; }
 }
 
 .history-filters {
@@ -3349,8 +3425,8 @@ button:disabled {
   text-align: left;
 }
 
-.quick-access-entry__copy { display: grid; gap: 4px; }
-.quick-access-entry__copy > span { color: var(--muted); font-size: 12px; font-weight: 500; line-height: 1.35; }
+.quick-access-entry__copy { display: grid; gap: 4px; font-size: 15px; }
+.quick-access-entry__copy > span { color: var(--muted); font-size: 13px; font-weight: 400; line-height: 1.35; }
 .quick-access-entry__chevron { color: var(--muted); font-size: 28px; font-weight: 400; line-height: 1; }
 
 .history-inbox-summary {
@@ -3430,10 +3506,6 @@ button:disabled {
 .history-date-sheet.hidden,
 .history-date-backdrop.hidden {
   display: none;
-}
-
-body.history-date-sheet-open {
-  overflow: hidden;
 }
 
 .history-date-sheet__handle {
