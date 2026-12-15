@@ -1976,6 +1976,18 @@ export function createRepository(pool, options = {}) {
       return user;
     },
 
+    async updateTravelCurrency(telegramUserId, currency) {
+      if (currency !== null && (typeof currency !== "string" || !isSupportedCurrency(currency))) {
+        throw codedError("Currency is not supported", "unsupported_currency");
+      }
+      const result = await pool.query(
+        `UPDATE users SET travel_currency = $1
+         WHERE telegram_user_id = $2 RETURNING travel_currency`,
+        [normalizeCurrency(currency, null), telegramUserId]
+      );
+      return result.rows[0] ?? null;
+    },
+
     async updateUserSettings(telegramUserId, settings, now = new Date()) {
       const hasMonthlyBudgetAmount = Object.hasOwn(settings, "monthlyBudgetAmount");
       const monthlyBudgetAmount = hasMonthlyBudgetAmount ? Number(settings.monthlyBudgetAmount) : null;
@@ -4696,6 +4708,8 @@ export function createRepository(pool, options = {}) {
         weekDisplay: week.regularDisplayTotal,
         regularWeekDisplay: week.regularDisplayTotal,
         monthDisplay: month.displayTotal,
+        monthEstimateAvailable: month.hasStoredDisplayAmounts
+          || (user.base_currency === "THB" && displayThbRate(user) > 0),
         regularMonthDisplay: month.regularDisplayTotal,
         plannedMonthDisplay: month.plannedDisplayTotal,
         largeMonthDisplay: month.largeOneOffDisplayTotal
@@ -4870,6 +4884,8 @@ export function createRepository(pool, options = {}) {
         timeZone: calculationTimeZone,
         now
       });
+      if (user.travel_currency) snapshot.travelCurrency = user.travel_currency;
+      if (totals.monthEstimateAvailable === false) snapshot.display.monthEstimateAvailable = false;
       snapshot.todayTotal = roundMoney(totals.todayTotal);
       snapshot.plannedToday = roundMoney(totals.plannedToday);
       snapshot.largeToday = roundMoney(totals.largeToday);
@@ -6362,6 +6378,7 @@ async function totalForPeriod(pool, userId, period, now, user = {}, timeZone = u
   const bounds = localPeriodBounds(now, period, timeZone);
   const result = await pool.query(
     `SELECT COALESCE(SUM(amount_base), 0)::float AS total,
+            BOOL_AND(NULLIF(converted_amounts->>$4, '') IS NOT NULL) AS has_stored_display_amounts,
             COALESCE(SUM(amount_base) FILTER (WHERE budget_impact = 'regular'), 0)::float AS regular_total,
             COALESCE(SUM(amount_base) FILTER (WHERE budget_impact = 'planned'), 0)::float AS planned_total,
             COALESCE(SUM(amount_base) FILTER (WHERE budget_impact = 'large_oneoff'), 0)::float AS large_oneoff_total,
@@ -6375,6 +6392,7 @@ async function totalForPeriod(pool, userId, period, now, user = {}, timeZone = u
   );
   return {
     total: Number(result.rows[0]?.total ?? 0),
+    hasStoredDisplayAmounts: result.rows[0]?.has_stored_display_amounts !== false,
     regularTotal: Number(result.rows[0]?.regular_total ?? result.rows[0]?.total ?? 0),
     plannedTotal: Number(result.rows[0]?.planned_total ?? 0),
     largeOneOffTotal: Number(result.rows[0]?.large_oneoff_total ?? 0),

@@ -1142,6 +1142,35 @@ test("updates user budget and display currency settings", async () => {
   ]);
 });
 
+test("travel currency accepts only a supported code or explicit null and updates only that user's preference", async () => {
+  const writes = [];
+  const repo = createRepository({ async query(sql, params) {
+    assert.match(sql, /UPDATE users SET travel_currency = \$1\s+WHERE telegram_user_id = \$2/);
+    writes.push(params);
+    return { rows: [{ travel_currency: params[0] }] };
+  } });
+  for (const invalid of [undefined, "", "ZZZ", ["INR"], 42]) {
+    await assert.rejects(() => repo.updateTravelCurrency(100, invalid), { code: "unsupported_currency" });
+  }
+  assert.equal((await repo.updateTravelCurrency(100, "inr")).travel_currency, "INR");
+  assert.equal((await repo.updateTravelCurrency(100, null)).travel_currency, null);
+  assert.deepEqual(writes, [["INR", 100], [null, 100]]);
+});
+
+test("travel month estimates require stored equivalents or a usable THB fallback", async () => {
+  for (const [base, display, allStored, expected] of [
+    ["THB", "USD", false, true], ["THB", "INR", false, false],
+    ["USD", "EUR", false, false], ["USD", "EUR", true, true]
+  ]) {
+    const repo = createRepository({ async query(sql) {
+      if (sql.includes("FROM users")) return { rows: [{ base_currency: base, display_currency: display }] };
+      return { rows: [{ has_stored_display_amounts: allStored }] };
+    } });
+    const totals = await repo.totals(1);
+    assert.equal(totals.monthEstimateAvailable, expected);
+  }
+});
+
 test("updateUserSettings preserves custom display currency while follow-base is enabled", async () => {
   const queries = [];
   const repo = createRepository(fakePool((sql, params) => {

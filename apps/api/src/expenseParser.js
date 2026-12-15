@@ -42,7 +42,7 @@ export function createExpenseParser(options = {}) {
       const parserStartedAt = performanceNow();
       const defaultCurrency = normalizeCurrency(parseOptions.defaultCurrency, "THB");
       const timeZone = parseOptions.timeZone ?? "Asia/Bangkok";
-      const shouldRunLocalFastPath = fastPathMode === "enabled" || fastPathMode === "shadow";
+      const shouldRunLocalFastPath = fastPathMode === "enabled" || fastPathMode === "shadow" || parseOptions.travelMode;
       const shouldGuardExplicitDecimal = hasExplicitDecimalAmount(text);
       const currency = recognizeCurrencyText(text);
       const explicitRupee = currency.code === "INR" || currency.code === "IDR";
@@ -182,7 +182,16 @@ export function createExpenseParser(options = {}) {
         const locallySafe = isLocalFallbackAcceptance(localFastPath.localAcceptanceLevel);
         const protectDecimal = shouldGuardExplicitDecimal && (locallySafe || currency.kind === "exact");
         const protectRupee = explicitRupee && locallySafe && localResult?.expenses?.[0]?.currency === currency.code;
-        if (protectDecimal || protectRupee) parsed.result = preserveExplicitMoney(localResult, parsed.result);
+        if (parseOptions.travelMode && locallySafe && (localResult.expenses.length !== parsed.result.expenses.length
+          || localResult.expenses.some((item, index) => item.currency !== parsed.result.expenses[index].currency))) {
+          // A model may collapse a mixed purchase or recognize a currency outside the local aliases.
+          // Keep each local amount paired with its currency and ask before saving an inferred choice.
+          parsed.result = localResult.expenses.length === 1 && parsed.result.expenses.length === 1 && currency.kind === "exact"
+            ? preserveExplicitMoney(localResult, parsed.result)
+            : { ...localResult, expenses: localResult.expenses.map(item => ({ ...item, needs_review: true })) };
+        } else if (protectDecimal || protectRupee) {
+          parsed.result = preserveExplicitMoney(localResult, parsed.result);
+        }
         const parserRoute = resolveLlmParserRoute({ fastPathMode, inRollout, localFastPath, localParserError });
         const shouldCompareShadow = (fastPathMode === "shadow" || parserRoute === "rollout_excluded")
           && isLocalShadowEligible(localFastPath.localAcceptanceLevel);

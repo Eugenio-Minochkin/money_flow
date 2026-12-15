@@ -67,6 +67,22 @@ test("off mode retains the existing model-only route for unrelated exact currenc
   assert.equal(localCalls, 0);
 });
 
+test("travel mode keeps a reliable local currency when the model guesses the home currency", async () => {
+  const parser = createExpenseParser({
+    apiKey: "test-key", fastPathMode: "off",
+    fetchImpl: async () => jsonResponse({ output_text: JSON.stringify({
+      expenses: [{ amount: 200, currency: "THB", description: "кофе", category_slug: "food_cafe", confidence: 0.9 }]
+    }) })
+  });
+  for (const [text, currency] of [["кофе 200", "INR"], ["кофе 200 USD", "USD"]]) {
+    const result = await parser.parse(text, { defaultCurrency: "INR", travelMode: true });
+    assert.equal(result.expenses[0].currency, currency);
+    if (currency === "INR") assert.equal(result.expenses[0].needs_review, true);
+  }
+  const mixed = await parser.parse("кофе 200, отель 400 бат, такси 5 USD", { defaultCurrency: "INR", travelMode: true });
+  assert.deepEqual(mixed.expenses.map(e => [e.amount, e.currency]), [[200, "INR"], [400, "THB"], [5, "USD"]]);
+});
+
 test("an extracted rupee currency survives an incorrect model default", async () => {
   for (const fastPathMode of ["off", "shadow"]) {
     const parser = createExpenseParser({

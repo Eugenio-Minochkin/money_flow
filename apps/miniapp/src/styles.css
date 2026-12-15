@@ -1187,6 +1187,28 @@ body[data-theme="dark"] .hero-metric__details-toggle::after {
   }
 }
 
+.travel-status {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  margin-bottom: 12px;
+  border-radius: 14px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-size: 14px;
+  text-align: left;
+}
+
+.travel-status strong { white-space: nowrap; margin-right: auto; }
+.travel-status__month {
+  color: var(--ink);
+  font-size: 12px;
+  font-weight: 400;
+  text-align: right;
+}
+.travel-status__month b { display: block; font-size: 14px; }
+
 .dashboard-disclosure {
   margin-top: 12px;
   overflow: hidden;

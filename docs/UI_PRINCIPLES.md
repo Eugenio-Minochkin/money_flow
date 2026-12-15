@@ -26,6 +26,7 @@ In the Telegram HTML Widget for one saved expense, place the saved badge above t
 
 ## Settings
 
+- Put Travel mode under Currencies. Make the current input currency visible on the dashboard and in Quick Capture. Tapping the dashboard trip label opens the picker with an explicit End trip action. Show the full-month equivalent separately from the input currency.
 - Siri setup shows whether the key is active. Installation is confirmed on the iPhone. Discard an invalid preparation, allow a fresh setup, and keep a retry for uncertain network outcomes. Closing the sheet clears the temporary key even if preparation finishes later.
 - Settings must not feel like an admin panel.
 - Use compact or collapsible sections for secondary settings.

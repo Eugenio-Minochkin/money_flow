@@ -88,6 +88,15 @@
           </div>
         </section>
 
+        <button type="button" class="travel-status hidden" id="travelStatus">
+          <strong id="travelStatusLabel"></strong>
+          <span class="travel-status__month" id="travelMonth">
+            <span data-i18n="dashboard.travelMonth">All spending this month</span>
+            <b id="travelMonthAmount"></b>
+          </span>
+          <span aria-hidden="true">›</span>
+        </button>
+
         <details class="dashboard-disclosure dashboard-inbox hidden" id="dashboardInboxBlock">
           <summary class="dashboard-disclosure__summary">
             <span class="dashboard-disclosure__icon" aria-hidden="true">
@@ -401,6 +410,15 @@
               <h3 class="settings-section-title" data-i18n="settings.sectionCurrencies">Currencies</h3>
               <div class="settings-card">
                 <p class="settings-hint" data-i18n="settings.currencyHint">Accounting is what expenses are calculated in. Display is what amounts are shown in.</p>
+                <details class="currency-picker" id="travelCurrencyPicker">
+                  <summary class="currency-picker__summary"><span data-i18n="settings.travelMode">Travel mode</span><strong id="travelCurrencySummary"></strong></summary>
+                  <div class="settings-row currency-picker__controls">
+                    <p class="settings-hint" data-i18n="settings.travelHint">Choose a default currency for new expenses in Telegram, Mini App and Siri. Your history and budget stay unchanged.</p>
+                    <input id="travelCurrencySearch" type="search" data-i18n-placeholder="settings.travelSearch" data-i18n-aria-label="settings.travelSearch" autocomplete="off" />
+                    <select id="travelCurrencyInput" data-i18n-aria-label="settings.travelMode"></select>
+                    <button type="button" class="ghost-button hidden" id="endTravelButton" data-i18n="settings.endTravel">End trip</button>
+                  </div>
+                </details>
                 <details class="currency-picker" id="baseCurrencyPicker">
                   <summary class="currency-picker__summary"><span data-i18n="settings.baseCurrency">Base currency</span><strong id="baseCurrencySummary"></strong></summary>
                   <label class="settings-row currency-picker__controls">

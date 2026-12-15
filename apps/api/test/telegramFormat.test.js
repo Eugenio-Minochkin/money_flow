@@ -14,6 +14,21 @@ import {
 import { categoryName } from "../../../packages/shared/src/categories.js";
 import { SUPPORTED_CURRENCY_CODES } from "../../../packages/shared/src/currencies.js";
 
+test("travel receipts and /month show the whole month equivalent separately from the home budget", () => {
+  const snapshot = {
+    baseCurrency: "THB", month: 400, monthlyBudget: 800, travelCurrency: "INR",
+    display: { currency: "USD", month: 12.5 }
+  };
+  for (const render of [s => formatTotals("/month", s, { language: "en" }), s => formatSavedSummary(50, s, { language: "en" })]) {
+    assert.match(render(snapshot), /400 THB \/ 800 THB/);
+    assert.match(render(snapshot), /≈ 12\.50 USD/);
+    assert.doesNotMatch(render({ ...snapshot, travelCurrency: null }), /USD/);
+    assert.doesNotMatch(render({ ...snapshot, display: { currency: "THB", month: 400 } }), /≈/);
+    assert.doesNotMatch(render({ ...snapshot, display: { currency: "USD", month: null } }), /USD/);
+    assert.doesNotMatch(render({ ...snapshot, display: { currency: "USD", month: 0, monthEstimateAvailable: false } }), /USD/);
+  }
+});
+
 test("shows mixed-currency draft subtotals with an unavailable-total warning", () => {
   const text = normalizeSpaces(formatDraft(mixedCurrencyExpenses(), {
     language: "en",

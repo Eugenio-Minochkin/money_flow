@@ -900,6 +900,20 @@ async function route(req, res) {
     return sendJson(res, 200, result);
   }
 
+  if (req.method === "PATCH" && url.pathname === "/api/settings/travel-currency") {
+    const body = await readJson(req);
+    const auth = apiSecurity.resolveTelegramUserId(req, url, body);
+    if (auth.error) return sendJson(res, 400, { error: auth.error });
+    try {
+      const user = await repository.updateTravelCurrency(auth.telegramUserId, body.travelCurrency);
+      if (!user) return sendJson(res, 404, { error: "user_not_found" });
+      return sendJson(res, 200, { travelCurrency: user.travel_currency });
+    } catch (error) {
+      if (error.code === "unsupported_currency") return sendJson(res, 400, { error: error.code });
+      throw error;
+    }
+  }
+
   if (req.method === "PATCH" && url.pathname === "/api/settings/budget") {
     const body = await readJson(req);
     const auth = apiSecurity.resolveTelegramUserId(req, url, body);

@@ -2,6 +2,31 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import { createExpenseDraftFromText, createMiniAppQuickCaptureDraft, createShortcutExpenseDraft, createTelegramExpenseDraft, ExpenseTextNotRecognizedError } from "../src/expenseDraftService.js";
+import { createExpenseParser } from "../src/expenseParser.js";
+
+test("travel mode defaults only unqualified expenses in Telegram, Mini App and Shortcuts", async () => {
+  const claim = async () => ({ state: "claimed", claimVersion: 1 });
+  const complete = async ({ items }) => ({ draft: { items } });
+  const repository = {
+    createDraft: async () => ({ id: 42 }),
+    claimShortcutRequest: claim, completeShortcutRequest: complete,
+    claimMiniAppQuickCaptureRequest: claim, completeMiniAppQuickCaptureRequest: complete
+  };
+  const expenseParser = createExpenseParser();
+  for (const capture of [createTelegramExpenseDraft, createMiniAppQuickCaptureDraft, createShortcutExpenseDraft]) {
+    for (const [travel, text, expected] of [
+      ["INR", "кофе 200", "INR"], ["IDR", "кофе 25000", "IDR"],
+      ["INR", "кофе 50 бат", "THB"], ["INR", "кофе 5 долларов", "USD"],
+      ["INR", "кофе 25000 индонезийских рупий", "IDR"], ["IDR", "кофе 200 ₹", "INR"],
+      ["INR", "кофе 200 рупий", null], [null, "кофе 200", "THB"]
+    ]) {
+      const user = { id: 7, base_currency: "THB", travel_currency: travel, display_currency: "USD" };
+      const { draft } = await capture({ user, tokenId: 9, clientRequestId: "trip", text, expenseParser, repository });
+      assert.equal(draft.items[0].currency, expected, `${capture.name} ${text}`);
+      if (!expected) assert.equal(draft.items[0].needs_review, true);
+    }
+  }
+});
 
 test("shared expense draft service creates the parser draft and records only safe source metadata", async () => {
   const calls = [];
