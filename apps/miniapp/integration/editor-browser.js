@@ -60,14 +60,18 @@ async function openApp(t, { query = "", device = "America/New_York", profile = "
   return page;
 }
 
-test("mobile scrolling stays inside the app and clear of Telegram and the bottom tabs", async t => {
-  const page = await openApp(t, { query: "view=settings" });
+async function useTelegramInsets(page) {
   await page.addStyleTag({ content: `:root {
     --tg-content-safe-area-inset-top: 42px;
     --tg-fullscreen-control-extra-top: 57px !important;
     --tg-content-safe-area-inset-bottom: 0px;
     --tg-safe-area-inset-bottom: 34px;
   }` });
+}
+
+test("mobile scrolling stays inside the app and clear of Telegram and the bottom tabs", async t => {
+  const page = await openApp(t, { query: "view=settings" });
+  await useTelegramInsets(page);
   const nav = page.locator(".bottom-tabs");
   const shell = page.locator(".shell");
   const before = await nav.boundingBox();
@@ -84,6 +88,79 @@ test("mobile scrolling stays inside the app and clear of Telegram and the bottom
   await page.locator('[data-tab="plan"]').click();
   assert.equal(await shell.evaluate(el => el.scrollTop), 0);
   assert.deepEqual(await nav.boundingBox(), before);
+
+  const top = (await page.locator("#planTab > :first-child").boundingBox()).y;
+  for (const tab of ["dashboard", "history", "settings"]) {
+    await page.locator(`[data-tab="${tab}"]`).click();
+    assert.equal((await page.locator(`#${tab}Tab > :first-child`).boundingBox()).y, top, tab);
+  }
+});
+
+test("Plan keeps fields, payment actions and disclosures inside narrow cards", async t => {
+  const page = await openApp(t, { api: async (path, route) => {
+    if (path !== "/api/dashboard") return false;
+    await route.fulfill({ json: {
+      user: { base_currency: "THB", display_currency: "USD", timezone: "Asia/Bangkok", interface_language: "ru" },
+      snapshot: { month: 200, monthlyBudget: 1000, display: { currency: "USD" } },
+      plannedExpenses: [
+        { id: 1, amount: 1234567, currency: "THB", recurrence: "monthly", due_day: 22,
+          description: "Абонемент на занятия в бассейне", category_slug: "sport_activities" },
+        { id: 2, amount: 100, currency: "THB", recurrence: "monthly", due_day: 1, paid_occurrence_dates: ["2026-11-01"],
+          description: "Музыка", category_slug: "subscriptions" }
+      ]
+    } });
+    return true;
+  } });
+  await useTelegramInsets(page);
+  await page.locator('[data-tab="plan"]').click();
+  const box = selector => page.locator(selector).boundingBox();
+  for (const width of [320, 390]) {
+    await page.setViewportSize({ width, height: 650 });
+    const summary = await box(".planned-summary-card");
+    await page.locator(".plan-info-disclosure summary").click();
+    const info = await box(".plan-info-disclosure__body");
+    assert.ok(info.x >= summary.x && info.x + info.width <= summary.x + summary.width);
+    await page.locator(".plan-info-disclosure summary").click();
+
+    await page.locator("#reserveSummaryButton").click();
+    const amount = await box("#reserveAmountInput");
+    assert.equal(await page.locator("#reserveCurrency").innerText(), "THB");
+    assert.equal((await box("#reserveTitleInput")).width, amount.width);
+    assert.equal((await box("#reserveForm [type=submit]")).width, amount.width);
+    await page.locator("#reserveSummaryButton").click();
+    await page.locator("#togglePlannedForm").click();
+    assert.equal(await page.locator("[name=planned-currency]").inputValue(), "THB");
+    assert.equal((await box("[name=planned-currency]")).width, (await box("[name=planned-description]")).width);
+    await page.locator("[name=planned-recurrence]").selectOption("one_off");
+    assert.ok(await page.locator("[name=planned-due_date]").isVisible());
+    assert.equal((await box("#plannedForm [type=submit]")).width, (await box("[name=planned-description]")).width);
+    await page.locator("#cancelPlannedForm").click();
+
+    const pay = await box("[data-pay-planned='1']");
+    assert.equal(pay.x, (await box("[data-edit-planned='1'] .dashboard-expense-icon")).x);
+    const card = page.locator("[data-edit-planned='1']");
+    assert.ok(await card.locator(".planned-expense-card__status").evaluate(el =>
+      el.clientHeight < 2 * parseFloat(getComputedStyle(el).lineHeight)), "status wraps under a large amount");
+    assert.equal(await page.locator("[data-pay-planned='2']").count(), 0);
+    assert.ok(await page.locator(".planned-expense-card__status--paid").isVisible());
+    await page.locator(".shell").evaluate(el => { el.scrollTop = el.scrollHeight; });
+    await page.locator("[data-planned-overflow] summary").last().click();
+    await page.waitForFunction(() => {
+      const menu = document.querySelector(".planned-expense-card__menu[open]");
+      return menu && menu.getBoundingClientRect().bottom <= document.querySelector(".shell").getBoundingClientRect().bottom;
+    });
+    const menu = await box(".planned-expense-card__menu[open] .planned-expense-card__overflow");
+    assert.ok(await page.locator("[data-undo-planned='2']").isVisible());
+    assert.ok(menu.x >= summary.x && menu.x + menu.width <= summary.x + summary.width);
+    assert.ok(menu.y + menu.height <= (await box(".bottom-tabs")).y);
+    assert.ok(await page.locator("#planTab").evaluate(el => el.scrollWidth === el.clientWidth));
+    await page.locator("[data-planned-overflow] summary").last().click();
+    await page.locator("[data-edit-planned='1']").click();
+    const modal = await box(".edit-modal");
+    assert.ok(modal.y >= 99 && modal.y + modal.height <= 650 - 34, "editor overlaps system controls");
+    assert.equal(await page.locator("[name=planned-amount]").inputValue(), "1234567");
+    await page.locator("#closeEditModalButton").click();
+  }
 });
 
 test("currency settings show the budget unit and keep the secondary currency switch with its picker", async t => {

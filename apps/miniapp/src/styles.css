@@ -175,7 +175,7 @@ body.history-date-sheet-open .shell {
 .edit-modal {
   --edit-modal-edge: 12px;
   --edit-modal-safe-top: max(var(--edit-modal-edge), calc(var(--tg-content-safe-area-inset-top, var(--tg-safe-area-inset-top, 0px)) + var(--tg-fullscreen-control-extra-top, 0px)));
-  --edit-modal-safe-bottom: max(var(--edit-modal-edge), var(--tg-content-safe-area-inset-bottom, var(--tg-safe-area-inset-bottom, env(safe-area-inset-bottom, 0px))));
+  --edit-modal-safe-bottom: max(var(--edit-modal-edge), var(--tabs-bottom));
   position: fixed;
   top: calc(var(--edit-modal-safe-top) + ((100dvh - var(--edit-modal-safe-top) - var(--edit-modal-safe-bottom)) / 2));
   right: var(--edit-modal-edge);
@@ -467,6 +467,10 @@ h2 {
 
 .tab-page {
   width: 100%;
+}
+
+.tab-page > .section:first-child {
+  margin-top: 0;
 }
 
 .tab-page.is-pager-current,
@@ -1716,12 +1720,14 @@ body[data-theme="dark"] .hero-metric__details-toggle::after {
 
 .planned-header {
   display: grid;
-  gap: 12px;
+  border-bottom: 0;
+  padding-bottom: 12px;
 }
 
 .planned-header__top {
+  position: relative;
   display: flex;
-  align-items: flex-start;
+  align-items: center;
   justify-content: space-between;
   gap: 12px;
 }
@@ -1736,10 +1742,6 @@ body[data-theme="dark"] .hero-metric__details-toggle::after {
   display: flex;
   align-items: center;
   gap: 8px;
-}
-
-.plan-info-disclosure {
-  position: relative;
 }
 
 .plan-info-disclosure > summary {
@@ -1765,7 +1767,7 @@ body[data-theme="dark"] .hero-metric__details-toggle::after {
   top: calc(100% + 8px);
   left: 0;
   display: grid;
-  width: min(300px, calc(100vw - 56px));
+  width: min(340px, 100%);
   gap: 5px;
   border: 1px solid var(--line);
   border-radius: 14px;
@@ -1795,7 +1797,7 @@ body[data-theme="dark"] .hero-metric__details-toggle::after {
   margin: 0 14px 12px;
   border: 1px solid var(--line);
   border-radius: 14px;
-  background: var(--surface-soft);
+  background: var(--surface-soft, var(--bg));
   padding: 12px;
 }
 
@@ -1850,11 +1852,18 @@ body[data-theme="dark"] .hero-metric__details-toggle::after {
 
 .planned-summary-card em,
 .planned-summary-row__amount em {
+  display: inline-block;
+  max-width: 100%;
   color: var(--usd);
   font-style: normal;
 }
 
+.planned-summary-card > strong em {
+  font-size: .8em;
+}
+
 #plannedExpenses {
+  grid-template-columns: minmax(0, 1fr);
   gap: 10px;
   padding: 0 14px;
 }
@@ -1874,7 +1883,7 @@ body[data-theme="dark"] .hero-metric__details-toggle::after {
 .planned-expense-card__main {
   width: 100%;
   display: grid;
-  grid-template-columns: 38px minmax(0, 1fr) auto;
+  grid-template-columns: 38px minmax(0, 1fr) fit-content(45%);
   align-items: center;
   gap: 10px;
   min-height: 64px;
@@ -1904,15 +1913,15 @@ body[data-theme="dark"] .hero-metric__details-toggle::after {
   gap: 2px;
 }
 
-.planned-expense-card__content strong {
+.planned-expense-card__content,
+.planned-expense-card__amount {
   overflow-wrap: anywhere;
 }
 
 .planned-expense-card__amount {
-  flex: 0 0 auto;
+  min-width: 0;
   font-weight: 900;
   text-align: right;
-  white-space: nowrap;
 }
 
 .planned-expense-card__amount em {
@@ -1932,6 +1941,7 @@ body[data-theme="dark"] .hero-metric__details-toggle::after {
 
 .planned-expense-card__status {
   width: fit-content;
+  max-width: 100%;
   margin-top: 2px;
   border-radius: 999px;
   padding: 3px 7px;
@@ -1953,27 +1963,38 @@ body[data-theme="dark"] .hero-metric__details-toggle::after {
 }
 
 .planned-expense-card__actions {
-  position: relative;
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 40px;
-  gap: 7px;
-  padding: 0 12px 12px 60px;
+  grid-template-columns: minmax(0, 1fr) 44px;
+  gap: 8px;
+  padding: 0 12px 12px;
+}
+
+.planned-expense-card__actions > :first-child {
+  grid-area: 1 / 1;
+  z-index: 1;
+  align-self: start;
+}
+
+.planned-expense-card__actions > .planned-expense-card__status {
+  margin-top: 10px;
 }
 
 .planned-expense-card__actions > button,
 .planned-expense-card__menu > summary {
-  min-height: 36px;
+  min-height: 44px;
   padding: 7px 9px;
-  font-size: 12px;
+  font-size: 14px;
 }
 
 .planned-expense-card__menu {
-  position: relative;
+  grid-area: 1 / 1 / 2 / -1;
 }
 
 .planned-expense-card__menu > summary {
   display: grid;
   place-items: center;
+  width: 44px;
+  margin-left: auto;
   border: 1px solid var(--line);
   border-radius: 10px;
   background: var(--panel);
@@ -1985,22 +2006,31 @@ body[data-theme="dark"] .hero-metric__details-toggle::after {
 }
 
 .planned-expense-card__overflow {
-  position: absolute;
-  z-index: 5;
-  top: calc(100% + 6px);
-  right: 0;
   display: grid;
-  width: min(260px, calc(100vw - 64px));
-  gap: 7px;
-  border: 1px solid var(--line);
-  border-radius: 12px;
-  background: var(--panel);
-  padding: 8px;
-  box-shadow: var(--shadow);
+  gap: 8px;
+  margin-top: 8px;
 }
 
 .planned-expense-card__overflow button {
+  min-height: 44px;
   width: 100%;
+}
+
+@media (max-width: 374px) {
+  .planned-expense-card__main {
+    grid-template-columns: 38px minmax(0, 1fr);
+    row-gap: 6px;
+  }
+
+  .planned-expense-card__amount {
+    grid-column: 2;
+    text-align: left;
+  }
+
+  .planned-expense-card__amount em {
+    display: inline-block;
+    margin-left: 6px;
+  }
 }
 
 .expense-list,
@@ -2746,26 +2776,30 @@ button:disabled {
 }
 
 .plan-reserve-section {
+  grid-template-columns: minmax(0, 1fr);
+  gap: 0;
   margin: 0 14px 12px;
+  border: 1px solid var(--line);
+  border-radius: 14px;
 }
 
 .reserve-summary {
-  display: flex;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
   align-items: center;
-  justify-content: space-between;
-  gap: 12px;
+  gap: 6px 8px;
   width: 100%;
   min-height: 54px;
-  border: 1px solid var(--line);
-  background: var(--panel);
+  background: transparent;
   color: var(--ink);
-  padding: 10px 12px;
+  padding: 12px;
   text-align: left;
 }
 
 .reserve-summary__text {
   display: grid;
   min-width: 0;
+  overflow-wrap: anywhere;
   gap: 2px;
 }
 
@@ -2775,7 +2809,7 @@ button:disabled {
   line-height: 1.2;
 }
 
-.reserve-summary__text small,
+.reserve-summary small,
 .reserve-summary__note {
   color: var(--muted);
   font-size: 12px;
@@ -2785,21 +2819,24 @@ button:disabled {
 }
 
 #reserveSummaryDescription {
-  font-weight: 650;
+  grid-column: 1 / -1;
+  font-weight: 450;
+  line-height: 1.4;
 }
 
 .reserve-summary__status {
   display: inline-flex;
   align-items: center;
-  flex: 0 0 auto;
   gap: 5px;
+  max-width: 106px;
   color: var(--accent);
   font-size: 13px;
   font-weight: 850;
-  white-space: nowrap;
 }
 
 .reserve-summary__chevron {
+  flex: 0 0 21px;
+  text-align: center;
   font-size: 21px;
   line-height: 1;
   transition: transform .18s ease;
@@ -2811,7 +2848,83 @@ button:disabled {
 
 .reserve-summary__note {
   margin: 0;
-  padding: 0 2px;
+  padding: 0 12px 12px;
+}
+
+.plan-reserve-form {
+  margin-inline: 12px;
+  padding: 12px 0;
+  border-top: 1px solid var(--line);
+}
+
+.plan-reserve-form .toggle-setting {
+  border: 0;
+  min-height: 44px;
+  padding: 0;
+  color: var(--ink);
+}
+
+#plannedFormHost .form-stack {
+  margin: 0 14px 12px;
+  gap: 10px;
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+}
+
+#plannedForm h3 {
+  margin: 0;
+  font-size: 17px;
+}
+
+#plannedForm .field-grid {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+}
+
+#plannedForm .field-grid label {
+  flex: 1 1 165px;
+}
+
+#plannedForm .planned-form__money label {
+  flex-basis: 220px;
+}
+
+#plannedForm .field-grid [data-recurrence-field$="monthly"] {
+  flex-basis: 108px;
+}
+
+#plannedForm :is(label, .field-grid),
+.plan-reserve-form label {
+  min-width: 0;
+}
+
+#plannedForm :is(input, select),
+.plan-reserve-form :is(input:not([type="checkbox"]), select) {
+  min-width: 0;
+  min-height: 44px;
+  font-size: 16px;
+  text-overflow: ellipsis;
+}
+
+#plannedFormHost .button-row,
+.plan-reserve-form .button-row {
+  display: grid;
+  margin: 0;
+}
+
+#plannedFormHost .button-row {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+#plannedFormHost [type="submit"] {
+  grid-column: 1 / -1;
+}
+
+#plannedForm button,
+.plan-reserve-form button {
+  min-height: 44px;
 }
 
 .inbox-category-row {
@@ -3049,12 +3162,7 @@ button:disabled {
     justify-content: flex-start;
   }
 
-  .planned-header__top {
-    align-items: flex-start;
-  }
-
   .planned-header__top button {
-    min-height: 38px;
     padding: 8px 11px;
   }
 
