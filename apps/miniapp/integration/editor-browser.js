@@ -744,23 +744,85 @@ test("daily UX keeps a purchase preview local and exposes forecast reserve risk"
   assert.equal(await page.locator("#safeToSpend").isVisible(), true);
 });
 
-test("daily UX protects base currency from accidental changes and unrelated autosaves", async t => {
+test("budget currency has its own preview, explicit amount, persisted schedule and cancellation", async t => {
+  const user = { base_currency: "THB", display_currency: "EUR", display_currency_follows_base: true,
+    monthly_budget_amount: 45000, travel_currency: "INR", timezone: "Asia/Bangkok", interface_language: "ru" };
+  const preview = { id: "abc", from: "THB", to: "USD", month: "2027-01", timezone: user.timezone,
+    currentBudget: 45500, regularBudget: 45000, plannedTotal: 100, rate: 1 / 35, suggestedBudget: 1285.71, weeklyBudget: 200 };
+  const actions = [];
+  const page = await openApp(t, { query: "view=settings", api: async (path, route) => {
+    if (path === "/api/dashboard") {
+      await route.fulfill({ json: { user, snapshot: { baseCurrency: "THB", monthlyBudget: 45500, display: {} } } });
+      return true;
+    }
+    if (!path.startsWith("/api/settings")) return false;
+    const body = route.request().postDataJSON();
+    actions.push(path.split("/").at(-1));
+    if (path.endsWith("/preview")) {
+      assert.equal(body.currency, "USD");
+      await route.fulfill({ json: preview });
+    } else if (path.endsWith("/confirm")) {
+      assert.equal(body.id, preview.id);
+      assert.equal(body.amount, 1300.25);
+      user.pending_currency_change = { ...preview, amount: body.amount };
+      await route.fulfill({ json: user.pending_currency_change });
+    } else if (path.endsWith("/cancel")) {
+      assert.equal(body.id, preview.id);
+      user.pending_currency_change = null;
+      await route.fulfill({ json: { cancelled: true } });
+    } else {
+      assert.equal(body.settings.baseCurrency, "THB");
+      await route.fulfill({ json: { user } });
+    }
+    return true;
+  } });
+  const pick = async () => {
+    await page.locator("#baseCurrencyPicker summary").click();
+    await page.locator("#baseCurrencyInput").selectOption("USD");
+    await page.locator("#currencyChangePreview").waitFor();
+  };
+  await pick();
+  assert.equal(await page.locator("#baseCurrencyInput").inputValue(), "THB");
+  assert.equal(await page.locator("#newCurrencyBudget").inputValue(), "1285.71");
+  assert.match(await page.locator("#currencyChangePreview").innerText(), /1 января 2027.*Asia\/Bangkok/);
+  await page.locator("#dismissCurrencyChange").click();
+  assert.deepEqual(actions, ["preview"]);
+  await pick();
+  await page.locator("#newCurrencyBudget").fill("1300.25");
+  await page.locator("#confirmCurrencyChange").click();
+  await page.locator("#pendingCurrencyChange").waitFor();
+  await page.reload();
+  await page.locator("#pendingCurrencyChange").waitFor();
+  assert.match(await page.locator("#pendingCurrencyChange").innerText(), /300,25 USD/);
+  await page.locator("#cancelCurrencyChange").click();
+  await page.locator("#pendingCurrencyChange").waitFor({ state: "hidden" });
+  assert.deepEqual(actions, ["preview", "preview", "confirm", "cancel"]);
+  assert.equal(await page.locator("#budgetCurrency").innerText(), "THB");
+  assert.equal(await page.locator("#travelCurrencySummary").innerText(), "INR");
+});
+
+test("a missing currency quote leaves a later settings autosave in the current currency", async t => {
   const patches = [];
   const page = await openApp(t, { query: "view=settings", api: async (path, route) => {
+    if (path.endsWith("/currency-change/preview")) {
+      await route.fulfill({ status: 409, json: { error: "exchange_rate_unavailable" } });
+      return true;
+    }
     if (path !== "/api/settings") return false;
     patches.push(route.request().postDataJSON().settings);
-    await route.fulfill({ status: 409, json: { error: "base_currency_has_history" } });
+    await route.fulfill({ json: { user: { base_currency: "USD" } } });
     return true;
   } });
   await page.locator("#baseCurrencyPicker summary").click();
   await page.locator("#baseCurrencyInput").selectOption("THB");
-  assert.equal(await page.locator("#baseCurrencyInput").inputValue(), "USD");
-  assert.equal(patches.length, 0);
-  page.once("dialog", d => d.accept());
-  await page.locator("#baseCurrencyInput").selectOption("THB");
   await page.locator("#toast").waitFor();
+  assert.match(await page.locator("#toast").innerText(), /exchange rate/i);
   assert.equal(await page.locator("#baseCurrencyInput").inputValue(), "USD");
-  assert.match(await page.locator("#toast").innerText(), /history/i);
+  await Promise.all([
+    page.waitForResponse(res => res.url().endsWith("/api/settings")),
+    page.locator("#dailyReminderInput").click()
+  ]);
+  assert.deepEqual(patches.map(p => p.baseCurrency), ["USD"]);
 });
 
 test("daily UX keeps long quick reviews inside the safe area and lets users close entry", async t => {

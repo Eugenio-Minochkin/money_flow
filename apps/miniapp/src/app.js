@@ -1,3 +1,4 @@
+import { createBudgetCurrencyPicker } from "./budgetCurrency.js";
 import { buildDashboardRequestPath, createApiClient, isOnboardingDashboardResponse } from "./apiClient.js";
 import { categories, categoryColor, categoryLabel } from "./categories.js";
 import { categoryIconSvg } from "./categoryIcons.js";
@@ -35,6 +36,7 @@ import {
   groupByDay,
   historyFilterFromLaunchParams,
   historySummaryKey,
+  historySummaryRows,
   periodTotal,
   selectRangeDate,
   shiftCalendarMonth
@@ -664,16 +666,9 @@ document.querySelectorAll("[data-tab]").forEach((button) => {
   button.addEventListener("click", () => switchTab(button.dataset.tab));
 });
 document.querySelector("#settingsForm")?.addEventListener("submit", (event) => event.preventDefault());
-document.querySelector("#baseCurrencyInput").addEventListener("change", event => {
-  const old = settingsSaveQueue.confirmed()?.baseCurrency;
-  const next = event.target.value;
-  if (!old || old === next) return;
-  if (!window.confirm(t("settings.baseConfirm", { old, next }))) {
-    event.target.value = old;
-    updateCurrencyPickerSummaries();
-    return;
-  }
-  scheduleSettingsAutosave();
+const budgetCurrencyPicker = createBudgetCurrencyPicker({
+  api, telegramUserId, currentUser: () => dashboardState?.user, language: () => currentLanguage,
+  t, showToast, refresh: loadDashboard
 });
 document.querySelector("#dailyReminderInput").addEventListener("change", event => {
   document.querySelector("#dailyReminderHour").disabled = !event.target.checked;
@@ -877,6 +872,7 @@ function reportStartupTimings(timings) {
 async function loadDashboard() {
   if (accountDeleted) return;
   const travelAtStart = dashboardState?.user?.travel_currency;
+  const changeAtStart = dashboardState?.user?.pending_currency_change?.id;
   markStartup("dashboard_request_start");
   const data = await api(buildDashboardRequestPath(telegramUserId, window.location.search));
   markStartup("dashboard_response_received");
@@ -889,6 +885,10 @@ async function loadDashboard() {
   // A settings refresh started before the trip change can arrive after the PATCH.
   if (dashboardState?.user && dashboardState.user.travel_currency !== travelAtStart) {
     data.user.travel_currency = dashboardState.user.travel_currency;
+  }
+  if (dashboardState?.user && dashboardState.user.pending_currency_change?.id !== changeAtStart
+      && dashboardState.user.base_currency === data.user?.base_currency) {
+    data.user.pending_currency_change = dashboardState.user.pending_currency_change;
   }
   dashboardState = data;
   setBaseCurrency(data.user?.base_currency ?? data.snapshot?.baseCurrency ?? "THB");
@@ -966,7 +966,7 @@ function renderLargestExpenses(analytics) {
         <span class="expense-title">${escapeHtml(label)} · ${escapeHtml(expense.description)}</span>
         <span class="expense-meta">${formatDate(expense.spent_at, currentLanguage, userTimeZone())} · ${escapeHtml(categoryLabel(expense.category_slug, currentLanguage))}</span>
       </span>
-      <span class="expense-amount">${moneyBase(expense.amount_base)}
+      <span class="expense-amount">${moneyBase(expense.amount_base, expense.base_currency)}
         <em>${moneyDisplay(expense.display?.amount, expense.display?.currency)}</em>
       </span>
     </button>
@@ -1210,8 +1210,9 @@ function renderHistoryResults() {
   document.querySelector("#resetHistoryFilters").disabled = labels.length === 0;
   const rows = filterHistoryExpenses(historyState, historyFilters);
   renderHistory(rows);
-  renderHistoryPeriodSummary(rows);
-  renderHistoryAnalytics(rows);
+  const summary = historySummaryRows(rows);
+  renderHistoryPeriodSummary(summary, summary !== rows);
+  renderHistoryAnalytics(summary);
 }
 
 function selectHistoryPeriod(period) {
@@ -1381,7 +1382,7 @@ function historyPeriodTitle() {
   return t(key);
 }
 
-function renderHistoryPeriodSummary(expenses) {
+function renderHistoryPeriodSummary(expenses, converted) {
   const summary = document.querySelector("#historyPeriodSummary");
   if (!summary) return;
   const total = periodTotal(expenses);
@@ -1392,8 +1393,8 @@ function renderHistoryPeriodSummary(expenses) {
   summary.innerHTML = `
     <div class="history-summary-card">
       <span class="history-summary-label">${escapeHtml(title)}</span>
-      <strong class="history-summary-amount">${escapeHtml(moneyBase(total))}</strong>
-      <small class="history-summary-meta">${escapeHtml(expenseCountLabel(count, currentLanguage))}</small>
+      <strong class="history-summary-amount">${escapeHtml(moneyBase(total, expenses[0]?.base_currency))}</strong>
+      <small class="history-summary-meta">${escapeHtml(expenseCountLabel(count, currentLanguage))}${converted ? " · " + t("history.converted") : ""}</small>
     </div>
   `;
 }
@@ -1416,7 +1417,7 @@ function renderHistoryAnalytics(expenses, categoryLimit) {
       share: Math.round(leading.share)
     })
     : "");
-  setText("#historyDonutTotal", moneyBase(analytics.total));
+  setText("#historyDonutTotal", moneyBase(analytics.total, expenses[0]?.base_currency));
   setText("#historyDonutCount", expenseCountLabel(analytics.count, currentLanguage));
 
   const segmentColor = item => item.slugs ? "var(--usd)" : categoryColor(item.category_slug);
@@ -1434,7 +1435,7 @@ function renderHistoryAnalytics(expenses, categoryLimit) {
   ranking.innerHTML = analytics.categories.map((item) => `
     <button type="button" class="history-category-rank" data-history-category="${escapeAttribute(item.category_slug)}" style="--category-color:${segmentColor(item)}">
       <span>${escapeHtml(item.slugs ? t("history.remainder") : categoryLabel(item.category_slug, currentLanguage))}</span>
-      <strong>${escapeHtml(moneyBase(item.amount))} · ${item.amount > 0 && item.share < 0.1 ? "&lt;" + share.format(0.1) : share.format(item.share)}%</strong>
+      <strong>${escapeHtml(moneyBase(item.amount, expenses[0]?.base_currency))} · ${item.amount > 0 && item.share < 0.1 ? "&lt;" + share.format(0.1) : share.format(item.share)}%</strong>
     </button>
   `).join("");
   ranking.querySelectorAll("[data-history-category]").forEach(button => {
@@ -1457,7 +1458,7 @@ function historyAnalyticsExpenseRow(expense) {
   return `<button type="button" class="history-analytics-expense" data-edit-expense="${escapeAttribute(expense.id)}" style="--category-color:${categoryColor(expense.category_slug)}">
     <span class="dashboard-expense-icon" aria-hidden="true">${categoryIconSvg(expense.category_slug)}</span>
     <span><strong>${escapeHtml(expense.description)}</strong><small>${escapeHtml(categoryLabel(expense.category_slug, currentLanguage))}</small></span>
-    <b>${escapeHtml(moneyBase(expense.amount_base ?? 0))}</b>
+    <b>${escapeHtml(moneyBase(expense.amount_base ?? 0, expense.base_currency))}</b>
   </button>`;
 }
 
@@ -1888,7 +1889,7 @@ function renderSettingsControls(user) {
   applyTheme(currentTheme);
   setBaseCurrency(user.base_currency ?? "THB");
   applyLanguage(currentLanguage);
-  document.querySelector("#budgetInput").value = Math.round(Number(user.monthly_budget_amount ?? 45000));
+  document.querySelector("#budgetInput").value = Number(user.monthly_budget_amount ?? 45000);
   const currentMonthBudgetForm = document.querySelector("#currentMonthBudgetForm");
   const showCurrentMonthBudgetOverride = shouldShowCurrentMonthBudgetOverride(dashboardState?.currentMonthBudget, new Date(), userTimeZone(user));
   currentMonthBudgetForm?.classList.toggle("hidden", !showCurrentMonthBudgetOverride);
@@ -2186,7 +2187,7 @@ function renderHistory(expenses) {
     <section class="history-day">
       <div class="history-day-heading">
         <h3>${escapeHtml(group.label)}</h3>
-        <strong>${moneyBase(group.total)}</strong>
+        <strong>${moneyBase(group.total, group.items[0]?.base_currency)}</strong>
       </div>
       ${group.items.map(expenseRow).join("")}
     </section>
@@ -3031,7 +3032,7 @@ async function saveMonthlyBudget() {
     save: async (monthlyBudgetAmount) => {
       const result = await api("/api/settings/budget", {
         method: "PATCH",
-        body: { telegramUserId, monthlyBudgetAmount }
+        body: { telegramUserId, monthlyBudgetAmount, baseCurrency: currency }
       });
       if (dashboardState?.user && result.user) dashboardState.user = result.user;
       settingsSaveQueue.reset(settingsStateFromUser(result.user));
@@ -3041,6 +3042,11 @@ async function saveMonthlyBudget() {
   });
   if (outcome.status === "failed") {
     const code = outcome.error?.body?.error ?? outcome.error?.message;
+    if (code === "currency_preview_stale") {
+      showToast(t("settings.baseLocked"));
+      await loadDashboard();
+      return;
+    }
     if (code === "reserve_conflicts_with_budget_change") {
       const details = outcome.error?.body?.details ?? {};
       showToast(t("toast.budgetReserveConflict", {
@@ -3051,7 +3057,7 @@ async function saveMonthlyBudget() {
       showToast(t("toast.settingsSaveFailed"));
     }
   }
-  if (["cancelled", "failed"].includes(outcome.status) && input) input.value = Math.round(currentValue);
+  if (["cancelled", "failed"].includes(outcome.status) && input) input.value = currentValue;
 }
 
 function scheduleSettingsAutosave() {
@@ -3237,7 +3243,8 @@ async function saveReserve(event) {
     renderReserveSettings();
     showToast(t("reserve.savedAction"));
   } catch (error) {
-    showToast(error.message === "reserve_exceeds_free_budget" ? t("reserve.validationError") : error.message);
+    showToast(error.message === "currency_change_pending" ? t("change.pending")
+      : error.message === "reserve_exceeds_free_budget" ? t("reserve.validationError") : error.message);
   }
 }
 
@@ -3508,7 +3515,7 @@ function renderReminderControls(settings) {
 
 function settingsStateFromUser(user = {}) {
   return {
-    monthlyBudgetAmount: Math.round(Number(user.monthly_budget_amount ?? 45000)),
+    monthlyBudgetAmount: Number(user.monthly_budget_amount ?? 45000),
     baseCurrency: user.base_currency ?? "THB",
     displayCurrency: user.display_currency ?? "USD",
     displayCurrencyFollowsBase: user.display_currency_follows_base === true,
@@ -3526,7 +3533,7 @@ function collectAutosaveSettingsState() {
   const confirmed = settingsSaveQueue.confirmed();
   return {
     monthlyBudgetAmount: Number(confirmed?.monthlyBudgetAmount ?? document.querySelector("#budgetInput")?.value),
-    baseCurrency: document.querySelector("#baseCurrencyInput")?.value ?? "THB",
+    baseCurrency: confirmed?.baseCurrency ?? dashboardState.user.base_currency,
     displayCurrency: document.querySelector("#displayCurrencyInput")?.value ?? "USD",
     displayCurrencyFollowsBase: document.querySelector("#displayCurrencyFollowsBaseInput")?.checked === true,
     dailyEntryReminderEnabled: document.querySelector("#dailyReminderInput")?.checked === true,
@@ -3597,6 +3604,7 @@ function applyLanguage(language) {
     if (label) label.textContent = t(`screen.${button.dataset.tab}`);
     else button.textContent = t(`screen.${button.dataset.tab}`);
   });
+  budgetCurrencyPicker.render();
   renderReserveSettings();
   updateHistoryFilterChips();
   if (historyCalendarDraft) renderHistoryCalendar();

@@ -1,3 +1,4 @@
+import { monthlyPeriodForSend, weeklyPeriodForSend } from "../src/reportPeriods.js";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { dirname, resolve } from "node:path";
@@ -42,7 +43,7 @@ test.before(async () => {
   const applied = await pool.query("SELECT filename FROM schema_migrations ORDER BY filename");
   assert.deepEqual(
     applied.rows.map((row) => row.filename),
-    ["001_initial.sql", "002_draft_confirm_flow.sql", "003_budget_topups.sql", "004_report_deliveries.sql", "005_exchange_rates.sql", "006_feedback.sql", "007_account_deletion.sql", "008_product_analytics.sql", "009_telegram_expense_editor.sql", "010_telegram_editor_prompt_message.sql", "011_planned_expense_disabled_at.sql", "012_planned_expense_starts_on.sql", "013_planned_payment_reminders.sql", "014_quick_access_tokens.sql", "015_quick_capture_safety.sql", "016_quick_access_token_single_active.sql", "017_telegram_expense_capture_safety.sql", "018_display_currency_follows_base.sql", "019_paid_provider_usage.sql", "020_expense_evidence_imports.sql", "021_expense_evidence_sessions.sql", "022_telegram_capture_inbox.sql", "023_telegram_capture_terminal_failures.sql", "024_paid_provider_image_analysis.sql", "025_report_delivery_recovery.sql", "026_category_memory_lookup.sql", "027_travel_currency.sql", "028_plan_link.sql", "029_travel_periods.sql", "030_reminder_preferences.sql"]
+    ["001_initial.sql", "002_draft_confirm_flow.sql", "003_budget_topups.sql", "004_report_deliveries.sql", "005_exchange_rates.sql", "006_feedback.sql", "007_account_deletion.sql", "008_product_analytics.sql", "009_telegram_expense_editor.sql", "010_telegram_editor_prompt_message.sql", "011_planned_expense_disabled_at.sql", "012_planned_expense_starts_on.sql", "013_planned_payment_reminders.sql", "014_quick_access_tokens.sql", "015_quick_capture_safety.sql", "016_quick_access_token_single_active.sql", "017_telegram_expense_capture_safety.sql", "018_display_currency_follows_base.sql", "019_paid_provider_usage.sql", "020_expense_evidence_imports.sql", "021_expense_evidence_sessions.sql", "022_telegram_capture_inbox.sql", "023_telegram_capture_terminal_failures.sql", "024_paid_provider_image_analysis.sql", "025_report_delivery_recovery.sql", "026_category_memory_lookup.sql", "027_travel_currency.sql", "028_plan_link.sql", "029_travel_periods.sql", "030_reminder_preferences.sql", "031_budget_currency_changes.sql"]
   );
 
   const sessions = await pool.query(`
@@ -976,7 +977,7 @@ test("rejects prepared conversion amounts when the user's base currency changes"
   const saveOutcome = save.then((value) => ({ value }), (error) => ({ error }));
   try {
     await ratesRequested;
-    await repo.updateUserSettings(telegramUserId, { baseCurrency: "USD", displayCurrency: "USD" });
+    await repo.completeOnboardingBudgetSetup(telegramUserId, { baseCurrency: "USD", monthlyBudgetAmount: 1500 });
   } finally {
     releaseRates();
   }
@@ -1474,7 +1475,7 @@ test("history preserves the stored budget impact of large and planned expenses",
 test("explicit review acceptance saves the historical IDR backlog atomically and idempotently", async () => {
   const telegramUserId = 990019;
   const user = await createSmokeUser(telegramUserId);
-  await repo.updateUserSettings(telegramUserId, {
+  await repo.completeOnboardingBudgetSetup(telegramUserId, {
     monthlyBudgetAmount: 45000000,
     baseCurrency: "IDR",
     displayCurrency: "USD"
@@ -2487,3 +2488,157 @@ for (const [savedBeforeRestart, voice] of [[false, false], [true, false], [false
     assert.equal((await pool.query("SELECT count(*)::int AS count FROM expenses WHERE user_id = $1", [user.id])).rows[0].count, failedBeforeRestart ? 1 : 2);
   });
 }
+
+test("December THB → January USD is cancellable, idempotent and scoped to the profile calendar", async () => {
+  const id = 990259;
+  const user = await createSmokeUser(id);
+  const other = await createSmokeUser(id + 1);
+  const before = new Date("2026-12-31T16:59:59Z");
+  const after = new Date("2026-12-31T17:00:00Z");
+  const rates = { USD: { THB: 35 }, INR: { THB: 0.4 }, source: "fixture" };
+  const ledger = createRepository(pool, { exchangeRates: { ratesFor: async () => rates } });
+  await ledger.updateTravelCurrency(id, "INR");
+  await ledger.updateUserSettings(id, {
+    baseCurrency: "THB", displayCurrency: "EUR", displayCurrencyFollowsBase: true,
+    weeklyBudgetAmount: 7000, timezone: "Asia/Bangkok"
+  }, before);
+  const original = await saveExpense(user.id, id, { amount: 350, spent_at: before.toISOString() });
+  await ledger.createPlannedExpense(id, {
+    amount: 3500, currency: "THB", description: "Rent", category_slug: "housing", recurrence: "monthly", due_day: 5
+  }, before);
+  const preview = await ledger.previewCurrencyChange(id, "USD", before);
+  assert.equal(preview.month, "2027-01");
+  assert.equal(preview.timezone, "Asia/Bangkok");
+  assert.equal(preview.currentBudget, 45000);
+  assert.equal(preview.suggestedBudget, 1285.71);
+  assert.equal(preview.weeklyBudget, 200);
+  assert.equal(preview.plannedTotal, 100);
+  const confirm = { id: preview.id, amount: 1300.25 };
+  await assert.rejects(ledger.confirmCurrencyChange(id, { id: preview.id }, before), { code: "invalid_currency_budget" });
+  await assert.rejects(ledger.confirmCurrencyChange(id + 1, confirm, before), { code: "currency_preview_stale" });
+  await ledger.confirmCurrencyChange(id, confirm, before);
+  await ledger.cancelCurrencyChange(id, confirm.id, before);
+  await assert.rejects(ledger.confirmCurrencyChange(id, confirm, before), { code: "currency_preview_stale" });
+  confirm.id = (await ledger.previewCurrencyChange(id, "USD", before)).id;
+  await Promise.all([1, 2].map(() => ledger.confirmCurrencyChange(id, confirm, before)));
+  await assert.rejects(ledger.upsertCurrentReserve(id, { amount: 30 }, before), { code: "currency_change_pending" });
+  const december = await ledger.dashboard(id, before);
+  assert.equal(december.snapshot.baseCurrency, "THB");
+  assert.equal(december.snapshot.month, 350);
+  assert.equal(december.plannedMonthSummary.remaining, 3500);
+  assert.equal(december.user.pending_currency_change.amount, confirm.amount);
+
+  const [january, concurrent] = await Promise.all([ledger.dashboard(id, after), ledger.getUserByTelegramId(id, after)]);
+  assert.equal(concurrent.base_currency, "USD");
+  assert.equal(january.user.currency_history.length, 1);
+  assert.equal(january.user.pending_currency_change, null);
+  assert.equal(january.user.display_currency, "EUR");
+  assert.equal(january.snapshot.display.currency, "USD");
+  assert.equal(january.snapshot.monthlyBudget, confirm.amount);
+  assert.equal(january.snapshot.month, 0);
+  assert.equal(january.snapshot.week, 10);
+  assert.equal(january.plannedMonthSummary.remaining, 100);
+  assert.equal(january.plannedExpenses[0].currency, "THB");
+  assert.equal(january.user.travel_currency, "INR");
+  const { draft } = await createTelegramExpenseDraft({
+    user: january.user, text: "кофе 200", repository: ledger, expenseParser: createExpenseParser({}),
+    parserOptions: { now: after }
+  });
+  assert.equal(draft.items[0].currency, "INR");
+  assert.equal(Number(draft.items[0].amount), 200);
+  const mixed = await ledger.createDraft(user.id, "test", [
+    expenseItem({ currency: "INR", amount: 200, spent_at: after.toISOString() }),
+    expenseItem({ amount: 35, spent_at: before.toISOString() })
+  ]);
+  const { expenses } = await ledger.saveDraftAsExpense(mixed.id, id, { now: after });
+  assert.deepEqual(expenses.map(row => [row.base_currency, Number(row.amount_base)]), [["USD", 2.29], ["THB", 35]]);
+  const edited = await ledger.updateExpenseForTelegramUser(original.id, id, { amount: 700 }, after);
+  assert.equal(edited.base_currency, "THB");
+  assert.equal(Number(edited.amount_base), 700);
+  const past = await ledger.dashboard(id, before);
+  assert.equal(past.snapshot.month, 735);
+  assert.equal(past.snapshot.monthlyBudget, 45000);
+  assert.equal(past.plannedMonthSummary.remaining, 3500);
+  const rows = await ledger.listExpensesForTelegramUser(id, { fromDate: "2026-12-31", toDate: "2027-01-01", now: after });
+  const old = rows.find(row => row.id === original.id);
+  assert.equal(old.base_currency, "THB");
+  assert.equal(old.summary_currency, "USD");
+  assert.equal(old.summary_amount, 20);
+  const current = await ledger.dashboard(id, after);
+  assert.equal(current.snapshot.week, 23.29);
+  assert.equal(current.snapshot.month, 2.29);
+  const report = await ledger.buildReportDataForDelivery(current.user, "monthly", monthlyPeriodForSend(after, user.timezone), after);
+  assert.equal(report.currency, "THB");
+  assert.equal(report.metrics.totalSpent, 735);
+  assert.equal(report.budget.amount, 45000);
+  const weekly = await ledger.buildReportDataForDelivery(current.user, "weekly",
+    weeklyPeriodForSend(new Date("2027-01-04T06:00:00Z"), user.timezone), after);
+  assert.equal(weekly.currency, "USD");
+  assert.equal(weekly.metrics.totalSpent, 23.29);
+  const moved = await ledger.updateExpenseForTelegramUser(original.id, id, { spent_at: after.toISOString() }, after);
+  assert.equal(moved.base_currency, "USD");
+  assert.equal(Number(moved.amount_original), 700);
+  assert.equal(moved.currency_original, "THB");
+  assert.equal(Number(moved.amount_base), 20);
+  // The Mini App posts all form fields even when only the description was changed.
+  rates.USD.THB = 40;
+  const renamed = await ledger.updateExpenseForTelegramUser(original.id, id, {
+    amount: 700, currency: "THB", spent_at: after.toISOString(), description: "renamed"
+  }, after);
+  assert.equal(Number(renamed.amount_base), 20);
+  await assert.rejects(ledger.updateMonthlyBudget(id, 45000, after, "THB"), { code: "currency_preview_stale" });
+  await ledger.updateMonthlyBudget(id, 1600, new Date("2027-02-01T05:00:00Z"), "USD");
+  assert.equal((await ledger.dashboard(id, after)).snapshot.monthlyBudget, confirm.amount);
+  assert.equal((await ledger.dashboard(id, before)).snapshot.monthlyBudget, 45000);
+  assert.equal((await ledger.getUserByTelegramId(id + 1, after)).base_currency, other.base_currency);
+});
+
+test("currency previews fail closed on missing rates, stale terms and active reserve templates", async () => {
+  const id = 990261;
+  await createSmokeUser(id);
+  const now = new Date("2026-12-20T06:00:00Z");
+  const ledger = createRepository(pool, { exchangeRates: { ratesFor: async () => ({ USD: { THB: 35 } }) } });
+  await assert.rejects(ledger.updateUserSettings(id, { baseCurrency: "USD", displayCurrency: "USD" }, now),
+    { code: "base_currency_has_history" });
+  await assert.rejects(ledger.previewCurrencyChange(id, "INR", now), { code: "exchange_rate_unavailable" });
+  const preview = await ledger.previewCurrencyChange(id, "USD", now);
+  const confirm = { id: preview.id, amount: 1000 };
+  await assert.rejects(ledger.confirmCurrencyChange(id, confirm, new Date("2027-01-01T00:00:00Z")), { code: "currency_preview_stale" });
+  await ledger.upsertCurrentReserve(id, { amount: 50, scope: "current_and_future" }, now);
+  await assert.rejects(ledger.confirmCurrencyChange(id, confirm, now), { code: "reserve_blocks_base_currency_change" });
+  await ledger.disableCurrentReserve(id, "current", now);
+  await assert.rejects(ledger.previewCurrencyChange(id, "USD", now), { code: "reserve_blocks_base_currency_change" });
+  assert.equal((await ledger.getUserByTelegramId(id, now)).pending_currency_change, null);
+});
+
+test("a top-up and custom second currency stay independent of a change, even if the first January action is saving a draft", async () => {
+  const id = 990262;
+  const user = await createSmokeUser(id);
+  const ledger = createRepository(pool, { exchangeRates: { ratesFor: async () => ({ USD: { THB: 35 } }) } });
+  const december = new Date("2026-12-24T09:00:00Z");
+  const january = new Date("2027-01-01T09:00:00Z");
+  await ledger.updateUserSettings(id, {
+    baseCurrency: "THB", displayCurrency: "EUR", timezone: user.timezone
+  }, december);
+  const topup = await ledger.createBudgetTopupDraft(user.id, "topup", {
+    month_key: "2026-12", local_date: "2026-12-24", amount: 500, currency: "THB", occurred_at: december.toISOString()
+  }, december);
+  await ledger.confirmBudgetTopupDraft(topup.id, id, december);
+  const preview = await ledger.previewCurrencyChange(id, "USD", december);
+  assert.equal(preview.currentBudget, 45500);
+  assert.equal(preview.regularBudget, 45000);
+  assert.equal(preview.weeklyBudget, null);
+  await ledger.confirmCurrencyChange(id, { id: preview.id, amount: 1400 }, december);
+  const draft = await ledger.createDraft(user.id, "coffee", [expenseItem({
+    amount: 70, spent_at: january.toISOString()
+  })]);
+  const { expenses, dashboardSnapshot } = await ledger.saveDraftAsExpense(draft.id, id, { now: january });
+  assert.equal(expenses[0].base_currency, "USD");
+  assert.equal(Number(expenses[0].amount_base), 2);
+  assert.equal(dashboardSnapshot.monthlyBudget, 1400);
+  assert.equal(dashboardSnapshot.display.currency, "EUR");
+  const old = await ledger.dashboard(id, december);
+  assert.equal(old.snapshot.monthlyBudget, 45500);
+  assert.equal(old.currentMonthBudget.topups[0].base_currency, "THB");
+  await assert.rejects(ledger.cancelCurrencyChange(id, preview.id, january), { code: "currency_preview_stale" });
+});

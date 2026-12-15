@@ -416,7 +416,7 @@
                 <label class="settings-row settings-budget">
                   <span data-i18n="settings.monthlyBudget">Monthly budget</span>
                   <span class="settings-budget__amount">
-                    <input id="budgetInput" name="monthlyBudgetAmount" type="number" min="1" step="1" inputmode="decimal" />
+                    <input id="budgetInput" name="monthlyBudgetAmount" type="number" min="0.01" step="0.01" inputmode="decimal" />
                     <strong id="budgetCurrency"></strong>
                   </span>
                 </label>
@@ -438,6 +438,28 @@
                     <select id="baseCurrencyInput" name="baseCurrency" data-i18n-aria-label="settings.baseCurrency"></select>
                   </div>
                 </details>
+                <section class="currency-change hidden" id="currencyChangePreview" aria-live="polite">
+                  <strong id="currencyChangeDate"></strong>
+                  <p id="currencyChangeCurrent"></p>
+                  <label>
+                    <span id="newCurrencyLabel"></span>
+                    <input id="newCurrencyBudget" inputmode="decimal" autocomplete="off" />
+                  </label>
+                  <small class="settings-hint" id="currencyChangeRate"></small>
+                  <ul>
+                    <li id="currencyChangePlans"></li>
+                    <li id="currencyChangeLimits"></li>
+                    <li data-i18n="change.history"></li>
+                    <li data-i18n="change.reserve"></li>
+                  </ul>
+                  <button type="button" class="primary-button" id="confirmCurrencyChange"></button>
+                  <button type="button" class="ghost-button" id="dismissCurrencyChange" data-i18n="change.dismiss">Keep current budget</button>
+                </section>
+                <section class="currency-change hidden" id="pendingCurrencyChange" aria-live="polite">
+                  <strong id="currencyChangeScheduled"></strong>
+                  <small class="settings-hint" data-i18n="change.until"></small>
+                  <button type="button" class="ghost-button" id="cancelCurrencyChange" data-i18n="change.cancel">Cancel switch</button>
+                </section>
                 <details class="currency-picker" id="displayCurrencyPicker" name="currencies">
                   <summary class="currency-picker__summary"><span data-i18n="settings.displayCurrency">Second currency</span><strong id="displayCurrencySummary"></strong></summary>
                   <div class="currency-picker__controls">

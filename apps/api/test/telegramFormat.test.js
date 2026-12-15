@@ -726,3 +726,12 @@ function countedAmount(value, conversions) {
 function normalizeSpaces(value) {
   return value.replaceAll("\u00a0", " ");
 }
+
+test("a receipt spanning the currency switch keeps separate subtotals", () => {
+  const receipt = formatSavedSummary(352, { baseCurrency: "USD" }, { language: "en", expenses: [
+    { amount_base: 350, base_currency: "THB", category_slug: "food_cafe" },
+    { amount_base: 2, base_currency: "USD", category_slug: "food_cafe" }
+  ] });
+  assert.match(receipt, /350 THB · 2.00 USD/);
+  assert.doesNotMatch(receipt, /352/);
+});
