@@ -72,7 +72,7 @@ In the Telegram HTML Widget for one saved expense, place the saved badge above t
 - Support both small and large iPhone screens, including iPhone 11 and iPhone 14 Pro.
 - Request Telegram fullscreen only on mobile client platforms; desktop and web clients should stay in their native compact Mini App shell.
 - Keep `html`, `body`, the scrolling surface, and Telegram WebView background synchronized with the selected theme so iOS rubber-band areas continue the app surface.
-- Scroll the content between the Telegram controls and the bottom tabs. Respect the device bottom inset even when Telegram reports a zero content inset. Start a different tab at the top and preserve the current position across editing.
+- In fullscreen, start below the Telegram controls and let cards fade under the header during scrolling. Keep obscured controls out of the tap area and scroll focused fields into view below the header. Keep the bottom tabs fixed above the device inset even when Telegram reports a zero content inset. Start a different tab at the top and preserve the current position across editing.
 - Tab swipes are interactive: the current and adjacent pages follow a confirmed horizontal drag and snap only after release. Preserve vertical scrolling, form/editor/modal guards, edge resistance, and the existing tab loading/state lifecycle.
 - Check that cards, buttons, labels, and amounts do not overlap on narrow screens.
 - Russian and English interface text should sound natural, simple, and human. Check dashboard changes at 375, 390, and 430 CSS pixels, including long English labels.
