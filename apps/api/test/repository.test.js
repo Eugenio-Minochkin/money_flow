@@ -1067,6 +1067,19 @@ test("updateMonthlyBudget deletes daily_budget_snapshots for current day after u
   assert.match(String(deleteQuery.params[1]), /^\d{4}-\d{2}-\d{2}$/);
 });
 
+test("settings do not relabel an existing expense history in another base currency", async () => {
+  const repo = createRepository(fakePool((sql) => {
+    if (sql.includes("SELECT * FROM users")) return { rows: [{ id: 1, base_currency: "THB" }] };
+    if (sql.includes("FROM expenses")) {
+      assert.match(sql, /FROM month_baselines/);
+      return { rows: [] };
+    }
+    return { rows: [{ id: 1, base_currency: "USD" }] };
+  }));
+  await assert.rejects(() => repo.updateUserSettings(100, { baseCurrency: "USD", displayCurrency: "USD" }),
+    { code: "base_currency_has_history" });
+});
+
 test("updates user budget and display currency settings", async () => {
   const queries = [];
   const repo = createRepository(fakePool((sql, params) => {
@@ -1144,16 +1157,31 @@ test("updates user budget and display currency settings", async () => {
 
 test("travel currency accepts only a supported code or explicit null and updates only that user's preference", async () => {
   const writes = [];
-  const repo = createRepository({ async query(sql, params) {
-    assert.match(sql, /UPDATE users SET travel_currency = \$1\s+WHERE telegram_user_id = \$2/);
-    writes.push(params);
-    return { rows: [{ travel_currency: params[0] }] };
-  } });
+  const client = {
+    async query(sql, params) {
+      if (["BEGIN", "COMMIT", "ROLLBACK"].includes(sql)) return { rows: [] };
+      if (sql.includes("FROM users")) {
+        assert.match(sql, /WHERE telegram_user_id = \$1 FOR UPDATE/);
+        assert.deepEqual(params, [100]);
+        return { rows: [{ id: 7, travel_currency: writes.at(-1)?.[0] ?? null }] };
+      }
+      if (sql.includes("travel_periods")) {
+        assert.deepEqual(params, [7]);
+        return { rows: [{ id: "9" }] };
+      }
+      assert.match(sql, /UPDATE users SET travel_currency = \$1\s+WHERE telegram_user_id = \$2/);
+      writes.push(params);
+      return { rows: [{ travel_currency: params[0] }] };
+    },
+    release() {}
+  };
+  const repo = createRepository({ async connect() { return client; } });
   for (const invalid of [undefined, "", "ZZZ", ["INR"], 42]) {
     await assert.rejects(() => repo.updateTravelCurrency(100, invalid), { code: "unsupported_currency" });
   }
   assert.equal((await repo.updateTravelCurrency(100, "inr")).travel_currency, "INR");
-  assert.equal((await repo.updateTravelCurrency(100, null)).travel_currency, null);
+  assert.deepEqual(await repo.updateTravelCurrency(100, null), { travel_currency: null, endedTripId: "9" });
+  assert.deepEqual(await repo.updateTravelCurrency(100, null), { travel_currency: null });
   assert.deepEqual(writes, [["INR", 100], [null, 100]]);
 });
 
@@ -1310,6 +1338,36 @@ test("updateUserSettings preserves daily entry reminder when omitted", async () 
   });
 
   assert.equal(user.daily_entry_reminder_enabled, false);
+});
+
+test("reminder settings save both hour boundaries and opt-out without resetting omitted values", async () => {
+  const currentUser = { id: 7, telegram_user_id: "100", base_currency: "THB", daily_entry_reminder_enabled: false };
+  const writes = [];
+  const repo = createRepository(fakePool((sql, params) => {
+    if (sql.startsWith("UPDATE users")) {
+      assert.match(sql, /daily_reminder_hour = COALESCE\(\$13, daily_reminder_hour\)/);
+      assert.match(sql, /planned_reminder_ahead = COALESCE\(\$14, planned_reminder_ahead\)/);
+      writes.push([params[8], ...params.slice(11)]);
+    }
+    return { rows: [currentUser] };
+  }));
+  const settings = { baseCurrency: "THB", displayCurrency: "USD" };
+  await repo.updateUserSettings(100, { ...settings, dailyReminderHour: 18, plannedReminderAhead: true });
+  await repo.updateUserSettings(100, { ...settings, dailyReminderHour: 23, plannedReminderAhead: false });
+  await repo.updateUserSettings(100, settings);
+  assert.deepEqual(writes, [[false, 100, 18, true], [false, 100, 23, false], [false, 100, null, null]]);
+});
+
+test("rejects invalid or coerced reminder settings before any write", async () => {
+  const repo = createRepository(fakePool(() => assert.fail("Unexpected query")));
+  for (const input of [
+    ...[17, 24, 18.5, "19", null, true].map(dailyReminderHour => ({ dailyReminderHour })),
+    ...["true", 0, null, []].map(plannedReminderAhead => ({ plannedReminderAhead }))
+  ]) {
+    await assert.rejects(repo.updateUserSettings(100, {
+      baseCurrency: "THB", displayCurrency: "USD", ...input
+    }), { code: "invalid_reminder_settings" });
+  }
 });
 
 test("falls back to Bangkok when settings timezone is invalid", async () => {
@@ -3648,6 +3706,19 @@ test("listExpensesForTelegramUser keeps search working with dates using dynamic 
   assert.match(listCall.sql, /LIKE \$4/);
   assert.equal(listCall.params[3], "%coffee%");
   assert.match(listCall.sql, /spent_at >= \$2 AND spent_at < \$3/);
+});
+
+test("listExpensesForTelegramUser includes localized search matches inside the same owner and date bounds", async () => {
+  const calls = [];
+  const repo = createRepository(fakePool((sql, params) => {
+    calls.push({ sql: String(sql), params });
+    return { rows: [{ id: "1", base_currency: "THB" }] };
+  }));
+  await repo.listExpensesForTelegramUser(100, { period: "month", search: "Еда и кафе" });
+  const list = calls.at(-1);
+  assert.match(list.sql, /user_id = \$1 AND spent_at >= \$2 AND spent_at < \$3/);
+  assert.match(list.sql, /OR category_slug = ANY\(\$5::text\[\]\)/);
+  assert.deepEqual(list.params.slice(3), ["%еда и кафе%", ["food_cafe"]]);
 });
 
 test("listExpensesForTelegramUser matches original, base and display amounts inside period bounds", async () => {
@@ -6124,6 +6195,7 @@ test("dashboard returns analytics blocks for the mini app", async () => {
       };
     }
     if (query.includes("ORDER BY amount_base DESC")) {
+      assert.match(query, /\bbudget_impact\b/, "the Dashboard editor must preserve the expense type");
       return {
         rows: [{ id: "9", amount_base: "1500", amount_original: "1500", currency_original: "THB", converted_amounts: { THB: 1500, USD: 46.01 }, description: "dinner", category_slug: "food_cafe", tags: ["date"], spent_at: params[2] }]
       };

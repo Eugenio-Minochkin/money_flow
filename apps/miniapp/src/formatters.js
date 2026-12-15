@@ -21,9 +21,10 @@ export function moneyBase(value, currency = baseCurrency) {
   return formatMoney(value, currency);
 }
 
-export function moneyDisplay(value, currency = "USD") {
+export function moneyDisplay(value, currency = "USD", primaryCurrency = baseCurrency) {
   if (value == null || Number.isNaN(Number(value))) return "";
   const normalizedCurrency = normalizeCurrency(currency);
+  if (normalizedCurrency === normalizeCurrency(primaryCurrency)) return "";
   const symbols = {
     USD: "$",
     EUR: "\u20ac",
@@ -40,6 +41,7 @@ export function moneyDisplay(value, currency = "USD") {
 
 export function moneyDisplaySigned(value, currency = "USD") {
   if (value == null || Number.isNaN(Number(value))) return "";
+  if (normalizeCurrency(currency) === normalizeCurrency(baseCurrency)) return "";
   const sign = Number(value) > 0 ? "+" : "";
   return `${sign}${moneyDisplay(value, currency)}`;
 }

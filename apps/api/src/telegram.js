@@ -1,4 +1,5 @@
 import { createExpenseParser, evaluateLocalFastPath } from "./expenseParser.js";
+import { isPurchaseQuestion, purchaseAnswer } from "./purchasePreview.js";
 import { parseExpenseText } from "../../../packages/shared/src/parser.js";
 import { parseBudgetTopupText } from "../../../packages/shared/src/budgetTopupParser.js";
 import { parsePlannedExpenseText } from "../../../packages/shared/src/plannedParser.js";
@@ -25,6 +26,7 @@ import { syncTelegramUserCommandMenu } from "./telegramCommands.js";
 import { renderDraftPreview } from "./draftPreview.js";
 import { formatPlannedPaymentReminder } from "./plannedPaymentReminderService.js";
 import { formatBudgetTopupDraft, formatBudgetTopupSuccess, formatBudgetTopupUndoSuccess, formatPlannedDraft, formatReserveClosedEvent, formatSavedSummary, formatTotals, formatWeeklyReport } from "./telegramFormat.js";
+import { parsePlanLink } from "./planLink.js";
 import { buildSavedExpenseReceipt } from "./telegramSavedExpenseReceipt.js";
 import { buildSavedExpenseWidget, savedExpenseWidgetData } from "./telegramSavedExpenseWidget.js";
 import {
@@ -300,7 +302,7 @@ async function handleMessage({ update, repository, token, miniAppUrl, expensePar
     ? await repository.getPendingAccountDeletion?.(from.id, { source: ACCOUNT_DELETION_SOURCE_TELEGRAM, now: currentNow })
     : null;
   const editorSession = await repository.getRoutableTelegramInputSession?.(from.id);
-  const needsBarrier = Boolean(commandText?.startsWith("/") || isFeedbackPending(from.id, currentNow) || pendingDeletion || editorSession);
+  const needsBarrier = Boolean(commandText?.startsWith("/") || isPurchaseQuestion(rawText) || isFeedbackPending(from.id, currentNow) || pendingDeletion || editorSession);
   if (needsBarrier && !barrierRouted) {
     trace.setAdmissionMs?.(Math.max(0, Math.round(performance.now() - admissionStartedAt)));
     const queuedBarrier = telegramJobQueue.enqueue({
@@ -430,7 +432,8 @@ async function handleMessage({ update, repository, token, miniAppUrl, expensePar
     }
 
     if (commandText === "/help") {
-      return sendTelegramResponse(trace, () => sendMessage(token, chatId, helpText(language), appKeyboard(miniAppUrl, from.id, language), telegramClient));
+      const help = helpText(language, expenseEvidenceImportService, expenseEvidenceSessionService);
+      return sendTelegramResponse(trace, () => sendMessage(token, chatId, help, appKeyboard(miniAppUrl, from.id, language), telegramClient));
     }
 
     if (feedbackCommand) {
@@ -463,6 +466,11 @@ async function handleMessage({ update, repository, token, miniAppUrl, expensePar
       return sendTelegramResponse(trace, () => sendMessage(token, chatId, botText(language, "exportChoosePeriod"), exportPeriodKeyboard(language), telegramClient));
     }
 
+    if (!isOnboardingActive(user) && !isFeedbackPending(from.id, currentNow) && isPurchaseQuestion(rawText)) {
+      const { snapshot } = await repository.dashboard(from.id);
+      return sendTelegramResponse(trace, () => sendMessage(token, chatId, purchaseAnswer(rawText, snapshot, language),
+        appKeyboard(miniAppUrl, from.id, language), telegramClient));
+    }
     if (commandText === "/last") {
       const expense = await repository.getLatestEditableExpenseForTelegramUser?.(from.id);
       if (!expense) return sendTelegramResponse(trace, () => sendMessage(token, chatId, language === "ru" ? "Сохранённых расходов пока нет." : "No saved expenses yet.", null, telegramClient));
@@ -1035,6 +1043,15 @@ export async function processQueuedMessage({ message, from, user, rawText, hasVo
         throw new Error("No text to process");
       }
 
+      if (isPurchaseQuestion(text)) {
+        await acquireFinancialMutation();
+        await failCaptureForStatefulRoute("telegram_purchase_preview");
+        processingResult = "purchase_preview";
+        const { snapshot } = await repository.dashboard(from.id);
+        return await deliverQueuedResult({ token, chatId, loaderMessageId: loader.messageId,
+          text: purchaseAnswer(text, snapshot, language), replyMarkup: appKeyboard(miniAppUrl, from.id, language), telegramClient, trace });
+      }
+
       const topupParsed = parseBudgetTopupText(text, {
         now: now(),
         defaultCurrency: user.base_currency ?? "THB",
@@ -1186,19 +1203,11 @@ export async function processQueuedMessage({ message, from, user, rawText, hasVo
         draft = await repository.getDraftForTelegramUser?.(draft.id, from.id) ?? draft;
         if (voiceCaptureClaim?.deliveryPending && voiceCaptureClaim.deliveryClaimed && draft.status === "confirmed") {
           trace.start("db_save");
-          const saved = await repository.saveDraftAsExpense(draft.id, from.id, { signal });
+          const saved = await repository.saveDraftAsExpense(draft.id, from.id, { signal, planLinkAt: now() });
           trace.end("db_save");
           markTelegramJobFinancialResultCommitted(deliveryState);
           processingResult = "expense_saved";
-          const expenses = saved.expenses ?? [];
-          const total = expenses.reduce((sum, expense) => sum + Number(expense.amount_base ?? 0), 0);
-          const savedResult = {
-            text: formatSavedSummary(total, saved.dashboardSnapshot, { language, expenses }),
-            ...savedExpenseReceiptOptions(expenses, saved.dashboardSnapshot, language),
-            replyMarkup: expenses.length === 1
-              ? savedExpenseKeyboard(expenses[0].id, miniAppUrl, from.id, language)
-              : appKeyboard(miniAppUrl, from.id, language)
-          };
+          const savedResult = savedCaptureResult(saved, miniAppUrl, from.id, language);
           retainTelegramJobCommittedResult(deliveryState, savedResult);
           const delivered = await deliverQueuedResult({ token, chatId, loaderMessageId: loader.messageId, ...savedResult, telegramClient, trace });
           const refMessageId = extractMessageId(delivered);
@@ -1241,6 +1250,7 @@ export async function processQueuedMessage({ message, from, user, rawText, hasVo
         try {
           saved = await repository.saveDraftAsExpense(draft.id, from.id, {
             signal,
+            planLinkAt: now(),
             beforeSave(lockedDraft) {
               const currentEligibility = classifySmartSaveDraft(lockedDraft, { now: now(), timeZone: lockedDraft.timezone ?? user.timezone, closedMonthKeys });
               if (!currentEligibility.eligible) throw new TelegramSmartSaveReviewRequiredError();
@@ -1258,14 +1268,7 @@ export async function processQueuedMessage({ message, from, user, rawText, hasVo
         markTelegramJobFinancialResultCommitted(deliveryState);
         trace.end("db_save");
         const expenses = saved.expenses ?? [];
-        const total = expenses.reduce((sum, expense) => sum + Number(expense.amount_base ?? 0), 0);
-        const savedResult = {
-          text: formatSavedSummary(total, saved.dashboardSnapshot, { language, expenses }),
-          ...savedExpenseReceiptOptions(expenses, saved.dashboardSnapshot, language),
-          replyMarkup: expenses.length === 1
-            ? savedExpenseKeyboard(expenses[0].id, miniAppUrl, from.id, language)
-            : appKeyboard(miniAppUrl, from.id, language)
-        };
+        const savedResult = savedCaptureResult(saved, miniAppUrl, from.id, language);
         retainTelegramJobCommittedResult(deliveryState, savedResult);
         if (!saved.alreadySaved) {
           await Promise.all(expenses.map(() => safeRecordAppEvent(repository, user.id, "expense_saved", { draftType: "regular" })));
@@ -1803,6 +1806,25 @@ function extractMessageId(sendResult) {
 function savedExpenseReceiptOptions(expenses, snapshot, language) {
   if (expenses.length !== 1) return {};
   return { savedExpenseReceipt: { expense: expenses[0], snapshot, language } };
+}
+
+function savedCaptureResult({ expenses = [], dashboardSnapshot, planLink }, miniAppUrl, telegramUserId, language) {
+  const total = expenses.reduce((sum, expense) => sum + Number(expense.amount_base ?? 0), 0);
+  const text = formatSavedSummary(total, dashboardSnapshot, { language, expenses, compact: !planLink });
+  if (expenses.length !== 1) return { text, replyMarkup: appKeyboard(miniAppUrl, telegramUserId, language) };
+  const replyMarkup = savedExpenseKeyboard(expenses[0].id, miniAppUrl, telegramUserId, language);
+  if (!planLink) return { text, replyMarkup, ...savedExpenseReceiptOptions(expenses, dashboardSnapshot, language) };
+  // Widgets omit callback buttons. Keep this receipt editable as a text message.
+  const [, month, day] = planLink.occurrenceDate.split("-");
+  const name = escapeTelegramHtml(truncateText(planLink.description.replace(/\s+/gu, " "), 80));
+  const prompt = language === "ru"
+    ? `В плане на ${day}.${month} — ${name}. Отметить оплату без второй траты?`
+    : `Planned for ${day}.${month} — ${name}. Mark as paid without adding another expense?`;
+  replyMarkup.inline_keyboard.unshift([{
+    text: language === "ru" ? "Связать с планом" : "Link to plan",
+    callback_data: planLink.callbackData
+  }]);
+  return { text: `${text}\n\n${prompt}`, replyMarkup };
 }
 
 async function handleOnboardingMessage({ text, user, repository, token, chatId, miniAppUrl, telegramUserId, telegramClient, now, trace }) {
@@ -2792,6 +2814,36 @@ export async function handleCallback({ update, repository, token, miniAppUrl, ex
     return sendTelegramResponse(trace, () => answerCallback(token, callback.id, botText(language, "privateChatRequired"), telegramClient));
   }
 
+  if (action === "pl") {
+    const chatId = callback.message?.chat?.id;
+    const messageId = callback.message?.message_id;
+    const unavailable = () => sendTelegramResponse(trace, () => answerCallback(token, callback.id, plannedReminderText(language, "unavailable"), telegramClient));
+    if (!user || callback.message?.chat?.type !== "private" || String(chatId) !== String(telegramUserId)
+        || !messageId || !parsePlanLink(callback.data)) return unavailable();
+    const result = await repository.linkExpenseToPlan(telegramUserId, callback.data, now());
+    if (result.status === "unavailable") return unavailable();
+    const title = language === "ru" ? "Платёж отмечен. Трата учтена один раз." : "Payment linked. Expense counted once.";
+    await answerCallback(token, callback.id, title, telegramClient).catch(() => {});
+    let snapshot;
+    try {
+      snapshot = (await repository.dashboard(telegramUserId, now()))?.snapshot;
+    } catch {
+      console.warn("[plan-link] dashboard unavailable after commit");
+    }
+    try {
+      const reminders = await repository.listOutstandingPlannedPaymentReminders(result.planId, result.occurrenceDate);
+      await repository.markPlannedPaymentReminderTerminal(result.planId, result.occurrenceDate, "paid");
+      await updatePlannedPaymentReminderMessages({ token, reminders, outcome: "paid", source: "telegram", telegramClient });
+    } catch {
+      console.warn("[plan-link] reminder refresh unavailable after commit");
+    }
+    const summary = formatSavedSummary(Number(result.expense.amount_base), snapshot, { language, expenses: [result.expense] });
+    return sendTelegramResponse(trace, () => safeReplacePlannedReminder({
+      token, chatId, messageId, text: `${title}\n\n${summary}`,
+      replyMarkup: plannedPaymentSuccessKeyboard(miniAppUrl, telegramUserId, language), telegramClient
+    }));
+  }
+
   const evidenceSessionCallback = parseExpenseEvidenceSessionCallback(callback.data);
   if (evidenceSessionCallback) {
     return handleExpenseEvidenceSessionCallback({
@@ -3185,7 +3237,7 @@ async function handleConfirmDraft(trace, token, telegramClient, callback, draftI
   const dbSaveStartedAt = performance.now();
   let dbSaveMs = null;
   try {
-    result = await repository.confirmDraftWithExplicitAcceptance(draftId, telegramUserId);
+    result = await repository.confirmDraftWithExplicitAcceptance(draftId, telegramUserId, { planLinkAt: now() });
     dbSaveMs = elapsedSince(dbSaveStartedAt);
     outcome = result.alreadySaved ? "already_saved" : "success";
     trace.end("db_save");
@@ -3229,14 +3281,9 @@ async function handleConfirmDraft(trace, token, telegramClient, callback, draftI
       }
     }
     if (!text) {
-    const summaryStartedAt = performance.now();
-    const total = expenses.reduce((sum, expense) => sum + Number(expense.amount_base), 0);
-    text = formatSavedSummary(total, result.dashboardSnapshot, { language, expenses });
-    receiptOptions = savedExpenseReceiptOptions(expenses, result.dashboardSnapshot, language);
-    replyMarkup = expenses.length === 1
-      ? savedExpenseKeyboard(expenses[0].id, miniAppUrl, telegramUserId, language)
-      : appKeyboard(miniAppUrl, telegramUserId, language);
-    summaryBuildMs = elapsedSince(summaryStartedAt);
+      const summaryStartedAt = performance.now();
+      ({ text, replyMarkup, ...receiptOptions } = savedCaptureResult(result, miniAppUrl, telegramUserId, language));
+      summaryBuildMs = elapsedSince(summaryStartedAt);
     }
   } else if (outcome === "cancelled") {
     text = botText(language, "draftCanceledMessage");
@@ -3997,8 +4044,8 @@ export async function updatePlannedPaymentReminderMessages({
           ? "🔕 Planned payment disabled."
           : "🔕 Planned payment disabled in Mini App."
       : language === "ru"
-        ? "✅ Оплата отмечена в Mini App."
-        : "✅ Payment marked as paid in Mini App.";
+        ? source === "telegram" ? "✅ Оплата отмечена." : "✅ Оплата отмечена в Mini App."
+        : source === "telegram" ? "✅ Payment marked as paid." : "✅ Payment marked as paid in Mini App.";
     try {
       await editMessageText(
         token,
@@ -4612,7 +4659,7 @@ function onboardingText(language, key, values = {}) {
   return messages[lang][key];
 }
 
-function helpText(language) {
+function helpText(language, photos, photoSessions) {
   if (language === "ru") {
     return [
       "❓ <b>Как пользоваться Money Flow</b>",
@@ -4622,8 +4669,12 @@ function helpText(language) {
       "<b>такси 350</b>",
       "",
       "Можно также отправить голосовое сообщение.",
+      ...(photos ? ["Чтобы разобрать фото чека или скриншот, скрой личные данные и отправь изображение в чат. Проверь суммы перед сохранением."] : []),
+      ...(photos && photoSessions ? ["Если добавляешь несколько фото, в конце нажми «Готово»."] : []),
       "",
       "/last — изменить последний расход",
+      "/whatif 500 — прикинуть покупку в валюте бюджета без записи",
+      "«Добавь в бюджет 5000» — разовое пополнение",
       "",
       "Полная история, план и настройки — в Mini App."
     ].join("\n");
@@ -4636,8 +4687,12 @@ function helpText(language) {
     "<b>taxi 350</b>",
     "",
     "You can also send a voice message.",
+    ...(photos ? ["Hide personal details and send a receipt photo or screenshot here. Check the amounts before saving."] : []),
+    ...(photos && photoSessions ? ["When adding multiple photos, tap Finish after the last one."] : []),
     "",
     "/last — edit the latest expense",
+    "/whatif 500 — check a purchase in your budget currency without recording it",
+    "“Add 5000 to my budget” — a one-time top-up",
     "",
     "Your full history, plan, and settings are in the Mini App."
   ].join("\n");

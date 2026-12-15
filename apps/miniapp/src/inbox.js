@@ -1,5 +1,21 @@
-export function inboxDraftTotal(draft) {
-  return (draft.items ?? []).reduce((sum, item) => sum + Number(item.amount ?? 0), 0);
+import { formatMoney } from "./formatters.js";
+
+export function inboxDraftAmounts(draft, language = "en", format = formatMoney) {
+  const totals = new Map();
+  const unresolved = [];
+  for (const item of draft.items ?? []) {
+    const amount = Number(item.amount);
+    const currency = String(item.currency ?? item.currency_original ?? "").trim().toUpperCase();
+    if (!Number.isFinite(amount) || amount <= 0) {
+      unresolved.push(language === "ru" ? "Уточни сумму" : "Check amount");
+    } else if (!currency || (item.currency == null && item.review_reason === "currency_ambiguous")) {
+      unresolved.push(`${amount} · ${language === "ru" ? "уточни валюту" : "choose currency"}`);
+    } else {
+      totals.set(currency, (totals.get(currency) ?? 0) + amount);
+    }
+  }
+  const values = [...totals].map(([currency, amount]) => format(amount, currency));
+  return [...values, ...unresolved].join(" + ");
 }
 
 export function inboxDraftDescription(draft) {
@@ -20,12 +36,11 @@ export function shouldShowInboxOnDashboard(drafts) {
   return Array.isArray(drafts) && drafts.length > 0;
 }
 
-export function inboxSummaryPreview(drafts, language = "en", formatMoney = (amount, currency) => `${amount} ${currency}`) {
+export function inboxSummaryPreview(drafts, language = "en", format = formatMoney) {
   const firstItem = drafts?.[0]?.items?.[0];
   if (!firstItem) return "";
   const description = firstItem.description || drafts[0].source_text || (language === "ru" ? "Черновик" : "Draft");
-  const currency = firstItem.currency ?? firstItem.currency_original ?? "THB";
-  const preview = `${description} · ${formatMoney(Number(firstItem.amount ?? 0), currency)}`;
+  const preview = `${description} · ${inboxDraftAmounts({ items: [firstItem] }, language, format)}`;
   const remaining = drafts.length - 1;
   if (remaining <= 0) return preview;
   return `${preview} · ${language === "ru" ? `+ ещё ${remaining}` : `+ ${remaining} more`}`;
@@ -46,32 +61,32 @@ export function inboxCountLabel(count, language = "en") {
   return `Review ${total} ${total === 1 ? "expense" : "expenses"}`;
 }
 
-export function smartSaveRecoveryTitle(count, language = "en") {
-  const total = Math.max(0, Number(count) || 0);
-  if (language === "ru") {
-    const lastTwo = total % 100;
-    const lastOne = total % 10;
-    const word = lastOne === 1 && lastTwo !== 11
-      ? "расход"
-      : lastOne >= 2 && lastOne <= 4 && (lastTwo < 12 || lastTwo > 14)
-        ? "расхода"
-        : "расходов";
-    return `Нужно разобрать ${total} ${word}`;
-  }
-  return `Review ${total} ${total === 1 ? "expense" : "expenses"}`;
+function recoveryItemCount(preview) {
+  return preview.itemCount ?? (preview.drafts ?? []).reduce((sum, draft) => sum + (draft.items?.length ?? 0), 0);
+}
+
+export function reviewItemCount(preview) {
+  // A Smart Save eligible draft always has exactly one item.
+  return Math.max(0, recoveryItemCount(preview) - (preview.safeCount ?? 0));
 }
 
 export function smartSaveRecoverySummary(preview, language = "en") {
   const safe = Math.max(0, Number(preview?.safeCount) || 0);
-  const review = Math.max(0, Number(preview?.reviewCount) || 0);
-  return language === "ru"
-    ? `${safe} можно сохранить сразу · ${review} нужно уточнить`
-    : `${safe} can be saved now · ${review} need review`;
+  if (!safe) {
+    const ambiguous = preview.drafts?.flatMap(draft => draft.items ?? [])
+      .find(item => !item.currency && item.review_reason === "currency_ambiguous");
+    if (ambiguous) return [language === "ru" ? "Выбери валюту" : "Choose currency", ambiguous.description].filter(Boolean).join(" · ");
+  }
+  const review = reviewItemCount(preview);
+  const parts = [];
+  if (safe) parts.push(language === "ru" ? `${safe} можно сохранить сразу` : `${safe} can be saved now`);
+  if (review) parts.push(language === "ru" ? `${review} на проверку` : `${review} to review`);
+  return parts.join(" · ");
 }
 
 export function smartSaveRecoveryPrimaryAction(count, language = "en") {
   const total = Math.max(0, Number(count) || 0);
-  return language === "ru" ? `Сохранить ${total} понятных` : `Save ${total} clear`;
+  return language === "ru" ? `Сохранить ${total}` : `Save ${total}`;
 }
 
 export function smartSaveRecoveryReviewAction(count, language = "en") {
@@ -80,9 +95,13 @@ export function smartSaveRecoveryReviewAction(count, language = "en") {
 }
 
 export function reviewAcceptanceTitle(preview, language = "en") {
-  const total = Math.max(0, Number(preview?.itemCount) || 0);
-  if (language === "ru") return `Нужно разобрать ${total} ${russianExpenseWord(total)}`;
-  return `Review ${total} ${total === 1 ? "expense" : "expenses"}`;
+  const total = recoveryItemCount(preview);
+  const count = preview.draftCount ?? preview.drafts?.length ?? preview.totalUnresolved;
+  if (language === "ru") {
+    const noun = russianSingular(count) ? "черновике" : "черновиках";
+    return `${total} ${russianExpenseWord(total)} в ${count} ${noun}`;
+  }
+  return `${total} ${total === 1 ? "expense" : "expenses"} in ${count} ${count === 1 ? "draft" : "drafts"}`;
 }
 
 export function reviewAcceptanceSummary(preview, language = "en") {
@@ -90,12 +109,12 @@ export function reviewAcceptanceSummary(preview, language = "en") {
   const required = Math.max(0, Number(preview?.requiresInputItemCount) || 0);
   if (language === "ru") {
     if (!required) return `${accepted} можно сохранить как есть`;
-    if (!accepted) return `${required} требуют исправления`;
-    return `${accepted} можно сохранить как есть · ${required} требуют исправления`;
+    const correction = `${required} ${russianSingular(required) ? "требует" : "требуют"} исправления`;
+    return accepted ? `${accepted} можно сохранить как есть · ${correction}` : correction;
   }
   if (!required) return `${accepted} can be saved as is`;
-  if (!accepted) return `${required} need changes`;
-  return `${accepted} can be saved as is · ${required} need changes`;
+  const correction = `${required} ${required === 1 ? "needs" : "need"} changes`;
+  return accepted ? `${accepted} can be saved as is · ${correction}` : correction;
 }
 
 export function reviewAcceptancePrimaryAction(count, language = "en") {
@@ -142,10 +161,14 @@ export function reviewAcceptanceErrorMessage(error, language = "en") {
   return language === "ru" ? "Не удалось сохранить. Попробуйте ещё раз" : "Could not save. Please try again";
 }
 
+function russianSingular(total) {
+  return total % 10 === 1 && total % 100 !== 11;
+}
+
 function russianExpenseWord(total) {
   const lastTwo = total % 100;
   const lastOne = total % 10;
-  if (lastOne === 1 && lastTwo !== 11) return "трату";
+  if (russianSingular(total)) return "трата";
   if (lastOne >= 2 && lastOne <= 4 && (lastTwo < 12 || lastTwo > 14)) return "траты";
   return "трат";
 }

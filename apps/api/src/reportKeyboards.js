@@ -1,25 +1,34 @@
 import { webAppButton } from "./telegramWebAppButtons.js";
+import { CATEGORIES, categoryLabel } from "../../../packages/shared/src/categories.js";
 
-export function weeklyReportKeyboard(miniAppUrl, telegramUserId, period, language = "ru") {
+function growthRows(historyUrl, changes, language) {
+  return changes.filter((change) => change.direction === "up" && CATEGORIES.some(({ slug }) => slug === change.slug))
+    .slice(0, 3).map(({ slug }) => {
+      const url = new URL(historyUrl);
+      url.searchParams.set("category", slug);
+      const label = categoryLabel(slug, language);
+      return [webAppButton({ text: language === "en" ? `View · ${label}` : `Расходы · ${label}`, url: url.toString() })];
+    });
+}
+
+export function weeklyReportKeyboard(miniAppUrl, telegramUserId, period, language = "ru", changes = []) {
   const text = language === "en"
     ? { open: "Open week" }
     : { open: "Открыть неделю" };
-  return {
-    inline_keyboard: [[
-      webAppButton({ text: text.open, url: weeklyHistoryUrl(miniAppUrl, telegramUserId, period) })
-    ]]
-  };
+  const url = weeklyHistoryUrl(miniAppUrl, telegramUserId, period);
+  return { inline_keyboard: [[webAppButton({ text: text.open, url })], ...growthRows(url, changes, language)] };
 }
 
-export function monthlyReportKeyboard(miniAppUrl, telegramUserId, period, language = "ru") {
+export function monthlyReportKeyboard(miniAppUrl, telegramUserId, period, language = "ru", changes = []) {
   const text = language === "en"
     ? { open: "Open month", budget: "New month budget" }
     : { open: "Открыть месяц", budget: "Бюджет на новый месяц" };
+  const url = monthlyHistoryUrl(miniAppUrl, telegramUserId, period);
   return {
     inline_keyboard: [[
-      webAppButton({ text: text.open, url: monthlyHistoryUrl(miniAppUrl, telegramUserId, period) }),
+      webAppButton({ text: text.open, url }),
       webAppButton({ text: text.budget, url: `${miniAppUrl}?telegramUserId=${telegramUserId}&view=settings&focus=budget` })
-    ]]
+    ], ...growthRows(url, changes, language)]
   };
 }
 

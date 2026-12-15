@@ -7,6 +7,11 @@ The product should feel simple, fast, and light: a user records expenses in the 
 
 ## Product Promise
 
+- A user can check a purchase on Home or ask the bot by text or voice. The result shows free money, reserve impact and a pace from tomorrow. The estimate creates no expense.
+- A confirmed Telegram expense can fulfil a matching planned payment after the user's explicit choice. Repeating a purchase in the Mini App opens an editable draft for today.
+- Ending travel mode sends a private Telegram summary for the recorded trip period. The pre-trip comparison requires seven tracked days.
+- Home, History and Telegram reports let users move from a category total to the expenses for the same period. The empty-day reminder has a local time setting and advance payment notices are optional.
+
 - Help a person understand where their money is going without turning tracking into a chore.
 - Keep Telegram delivery failures separate from financial processing: retry the existing result without parsing or saving again, and never describe an already saved expense as unprocessed.
 - Independent text expenses can parse concurrently, but saves and terminal replies follow admission order. A later ready result waits until the earlier result or controlled error has been finalized. Each result stays linked to its own input; commands, editing and other stateful actions preserve their order.

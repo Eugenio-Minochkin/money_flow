@@ -1,4 +1,4 @@
-import { localDateKey, localHour, normalizeTimeZone } from "../../../packages/shared/src/time.js";
+import { localDateKey, localHour, localPeriodBounds, normalizeTimeZone } from "../../../packages/shared/src/time.js";
 import { plannedOccurrenceDateKeysForPeriod } from "./plannedOccurrenceDates.js";
 import { isBotBlockedError } from "./releaseNotesService.js";
 import { plannedPaymentReminderKeyboard } from "./telegramKeyboards.js";
@@ -44,7 +44,10 @@ export function createPlannedPaymentReminderService({
     }
 
     const paidOccurrences = new Set((candidate.paid_occurrence_dates ?? []).map(normalizeDate));
-    const occurrences = eligibleOccurrences(candidate, localDate)
+    const tomorrow = candidate.planned_reminder_ahead === true
+      ? localDateKey(localPeriodBounds(current, "today", timeZone).end, timeZone)
+      : null;
+    const occurrences = eligibleOccurrences(candidate, localDate, tomorrow)
       .filter(({ occurrenceDate }) => !paidOccurrences.has(occurrenceDate));
     if (occurrences.length === 0) return ["skipped"];
 
@@ -56,7 +59,9 @@ export function createPlannedPaymentReminderService({
   }
 
   async function sendOccurrence(candidate, occurrence, current, localDate, timeZone) {
+    const ahead = occurrence.deliveryReason === "ahead";
     const claimInput = {
+      ahead,
       userId: candidate.user_id,
       plannedExpenseId: candidate.id,
       occurrenceDate: occurrence.occurrenceDate,
@@ -81,7 +86,7 @@ export function createPlannedPaymentReminderService({
           localDate,
           deliveryReason: occurrence.deliveryReason
         }),
-        replyMarkup: plannedPaymentReminderKeyboard(
+        replyMarkup: ahead ? undefined : plannedPaymentReminderKeyboard(
           candidate.id,
           occurrence.occurrenceDate,
           miniAppUrl,
@@ -90,17 +95,14 @@ export function createPlannedPaymentReminderService({
         )
       });
       telegramDelivered = true;
-      const telegramMessageId = response?.result?.message_id ?? response?.message_id ?? null;
-      await repository.recordPlannedPaymentReminderMessage({
-        userId: candidate.user_id,
-        plannedExpenseId: candidate.id,
-        occurrenceDate: occurrence.occurrenceDate,
-        localDate,
-        timezoneUsed: timeZone,
-        telegramChatId: Number(candidate.telegram_user_id),
-        telegramMessageId,
-        sentAt: current
-      });
+      if (!ahead) {
+        await repository.recordPlannedPaymentReminderMessage({
+          ...claimInput,
+          telegramChatId: Number(candidate.telegram_user_id),
+          telegramMessageId: response?.result?.message_id ?? response?.message_id ?? null,
+          sentAt: current
+        });
+      }
       await repository.recordDailyReminderDelivery({
         userId: candidate.user_id,
         localDate,
@@ -146,6 +148,11 @@ export function formatPlannedPaymentReminder(candidate, language = "ru", { deliv
     maximumFractionDigits: ["USD", "EUR", "GEL"].includes(candidate.currency) ? 2 : 0
   }).format(Number(candidate.amount));
   const item = `${escapeHtml(candidate.description)} — ${amount} ${escapeHtml(candidate.currency)}`;
+  if (deliveryReason === "ahead") {
+    return language === "ru"
+      ? `📅 <b>Плановая оплата завтра</b>\n\n${item}`
+      : `📅 <b>Payment planned for tomorrow</b>\n\n${item}`;
+  }
   if (deliveryReason === "snoozed") {
     return language === "ru"
       ? `📅 <b>Плановая оплата</b>\n\n${item}\nВы просили напомнить об этой оплате сегодня. Уже оплатили?`
@@ -156,7 +163,7 @@ export function formatPlannedPaymentReminder(candidate, language = "ru", { deliv
     : `📅 <b>Payment planned for today</b>\n\n${item}\nHave you paid it?`;
 }
 
-function eligibleOccurrences(candidate, localDate) {
+function eligibleOccurrences(candidate, localDate, tomorrow) {
   const states = Array.isArray(candidate.reminder_states) ? candidate.reminder_states : [];
   const occurrences = states
     .filter((state) =>
@@ -181,6 +188,13 @@ function eligibleOccurrences(candidate, localDate) {
       previousLastSentLocalDate: normalizeDate(dueState?.last_sent_local_date),
       previousNextReminderLocalDate: normalizeDate(dueState?.next_reminder_local_date)
     });
+  }
+  if (tomorrow && plannedOccurrenceDateKeysForPeriod(candidate, tomorrow.slice(0, 7)).includes(tomorrow)) {
+    const state = states.find((item) => normalizeDate(item.occurrence_date) === tomorrow);
+    if (!state || (state.status === "active"
+      && !state.ahead_sent_local_date && !state.last_sent_local_date && !state.next_reminder_local_date)) {
+      occurrences.push({ occurrenceDate: tomorrow, deliveryReason: "ahead" });
+    }
   }
   return occurrences.sort((left, right) => left.occurrenceDate.localeCompare(right.occurrenceDate));
 }

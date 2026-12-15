@@ -12,6 +12,11 @@ In the Telegram HTML Widget for one saved expense, place the saved badge above t
 
 ## Dashboard
 
+- Home keeps the daily balance, calculation disclosure, purchase estimate and a session-only mask for displayed balances in the same card. The mask is for visual discretion. Editors and explicit calculations still show amounts. Omit duplicate amounts in the same currency.
+- Show forecast risk to the reserve even when projected spending fits the overall budget. Keep the first-expense example actionable and explain unresolved currency in the collapsed draft queue.
+- Keep quick entry scrollable between Telegram controls and the bottom safe area. Show separate counts for drafts and expenses, and subtotal by original currency when a single total would be misleading.
+- Previous month and category drilldowns retain the relevant period. Keep filters for currency, category and type together. Recovery failures have a separate retry and cannot hide saved expenses.
+
 - Keep the dashboard compact.
 - Align the first card on Dashboard, History, Plan and Settings directly below the shared Telegram-safe top padding. Apply extra spacing only between cards.
 - Show budget state clearly before adding secondary analytics.
@@ -47,6 +52,8 @@ In the Telegram HTML Widget for one saved expense, place the saved badge above t
 - In planned-payment edit mode, keep only Save and confirmed Disable inside the modal; Reset and footer Close belong only to create/recreate flows, while the header close control cancels editing.
 
 ## Planned Payments
+
+- Place overdue obligations before upcoming payments, show local relative dates, and collapse groups of three or more paid plans. Require category selection on creation. A committed payment stays acknowledged even if refreshing the screen fails.
 
 - Use the same category avatar, amount hierarchy, radius, and compact density as expense rows. The information surface opens the shared editor; Pay remains a separate direct primary action.
 - Always show a text status in addition to color. Paid is positive, future unpaid is a softer warning, and overdue unpaid gets the strongest danger treatment; recurring progress remains explicit.

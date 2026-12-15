@@ -185,6 +185,40 @@ test("runDueReports sends monthly before weekly when both are due", async () => 
   ]);
 });
 
+test("monthly and weekly growth buttons open exact period and category only for comparable reports", async () => {
+  for (const available of [true, false]) {
+    const repository = reportRepo({ reportData: {
+      comparison: { available, direction: "up", percentDelta: 52, priorMonthKey: "2024-05" },
+      changes: [
+        { slug: "home", name: "Home", direction: "down", percentDelta: -30 },
+        { slug: "food_cafe", name: "Food & Cafés", direction: "up", delta: 1500, currentTotal: 2600 }
+      ]
+    } });
+    const sent = [];
+    const service = createReportService({
+      repository, miniAppUrl: "https://example.test", now: () => new Date("2024-07-01T02:30:00Z"),
+      sendMessage: async (message) => { sent.push(message); return { message_id: sent.length }; }
+    });
+    await service.runDueReports();
+    assert.equal(sent.length, 2);
+    for (const message of sent) {
+      const buttons = message.replyMarkup.inline_keyboard.flat();
+      const monthly = message.reportType === "monthly";
+      assert.equal(buttons.length, (monthly ? 2 : 1) + Number(available));
+      assert.equal(message.text.includes("What changed"), available);
+      if (!available) continue;
+      const growth = buttons.at(-1);
+      assert.match(growth.text, /Food & Cafés/);
+      const query = new URL(growth.web_app.url).searchParams;
+      assert.equal(query.get("category"), "food_cafe");
+      assert.equal(query.get("view"), "history");
+      assert.equal(query.get("reportKey"), monthly ? "2024-06" : "2024-W26");
+      assert.equal(query.get("fromDate"), monthly ? "2024-06-01" : "2024-06-24");
+      assert.equal(query.get("toDate"), "2024-06-30");
+    }
+  }
+});
+
 test("runDueReports dry-run does not create deliveries or send Telegram messages", async () => {
   const sent = [];
   const repo = reportRepo();
@@ -606,6 +640,8 @@ function reportRepo(options = {}) {
         reportType,
         currency: "THB",
         period,
+        comparison: override.comparison,
+        changes: override.changes,
         metrics: override.metrics ?? {
           totalSpent: 100,
           averagePerDay: 10,

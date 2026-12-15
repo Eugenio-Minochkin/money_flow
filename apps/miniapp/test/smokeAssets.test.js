@@ -243,7 +243,7 @@ test("interactive tab pager uses transforms without conflicting with forms or sh
 test("hero geometry leaves responsive space before its facts card", async () => {
   const css = await readFile(join(miniAppRoot, "styles.css"), "utf8");
 
-  assert.match(css, /\.hero-metric__summary\s*{[^}]*min-height:\s*140px/s);
+  assert.match(css, /\.hero-metric__summary\s*{[^}]*min-height:\s*112px/s);
   assert.match(css, /\.hero-metric__facts\s*{[^}]*margin:\s*0 12px/s);
   assert.doesNotMatch(css, /\.hero-metric__facts\s*{[^}]*margin:\s*-\d+px/s);
 });
@@ -427,7 +427,7 @@ test("account deletion has complete English and Russian visible copy", () => {
   );
   assert.equal(
     translations.ru["settings.deleteDataDeletedBody"],
-    "Ваши данные Money Flow удалены. Чтобы начать заново, отправьте боту команду /start."
+    "Данные Money Flow удалены. Чтобы начать заново, отправь боту команду /start."
   );
 });
 
@@ -478,7 +478,7 @@ test("history period picker uses a fixed dates action and one calendar dialog", 
   assert.doesNotMatch(html, /id="historyFromDate"/);
   assert.doesNotMatch(html, /id="historyToDate"/);
   assert.doesNotMatch(html, /id="historyCustomRange"/);
-  assert.doesNotMatch(html, /data-history-period="previous_month"/);
+  assert.match(html, /data-history-period="previous_month"/);
 });
 
 test("history date picker wires draft interactions without removed date inputs", async () => {
@@ -512,7 +512,7 @@ test("history search has explicit submit and search keyboard hint with a four-co
     readFile(new URL("../src/styles.css", import.meta.url), "utf8")
   ]);
   assert.match(html, /id="historyQuickPeriods"[\s\S]*data-history-period="today"[\s\S]*data-history-period="yesterday"[\s\S]*data-history-period="last7"[\s\S]*data-history-period="month"/);
-  assert.match(html, /id="historyQuickPeriods"[\s\S]*<\/div>\s*<button[^>]+id="openHistoryDatePicker"/);
+  assert.match(html, /id="historyQuickPeriods"[\s\S]*data-history-period="previous_month"[\s\S]*<button[^>]+id="openHistoryDatePicker"/);
   assert.match(html, /id="historySearchClear"/);
   assert.match(html, /id="historySearch"[^>]+type="search"[^>]+enterkeyhint="search"/);
   assert.match(html, /id="historySearchForm"[\s\S]{0,900}<button type="submit"[^>]+data-i18n="actions\.find"/);
@@ -750,7 +750,7 @@ test("dashboard keeps card tooltips and makes the hero an accessible disclosure"
   assert.doesNotMatch(app, /querySelectorAll\("\.dashboard-card\[data-dashboard-card\]"\)/);
   assert.match(css, /\.dashboard-card__flip-inner\s*{/);
   assert.match(css, /\.hero-metric__ribbon\s*{/);
-  assert.match(css, /\.hero-metric__summary\s*{[^}]*position:\s*relative[^}]*min-height:\s*140px/s);
+  assert.match(css, /\.hero-metric__summary\s*{[^}]*position:\s*relative[^}]*min-height:\s*112px/s);
   assert.match(css, /\.hero-metric__facts\s*{[^}]*border-radius:\s*14px[^}]*background:\s*color-mix/s);
   assert.match(css, /\.hero-metric__details-toggle\s*{/);
   assert.match(css, /\.hero-metric__details\[hidden\]\s*{\s*display:\s*none/s);
@@ -1137,13 +1137,14 @@ test("Settings omits weekly budget from the form, dirty state and PATCH payload"
   assert.doesNotMatch(app, /weeklyBudgetInput|weeklyBudgetAmount|settings\.weeklyBudget/);
 });
 
-test("Dashboard inbox uses an open-by-default disclosure with recovery summary", async () => {
+test("Dashboard inbox starts collapsed with the same draft and expense counts as History", async () => {
   const html = await readFile(join(miniAppRoot, "index.html"), "utf8");
   const app = await readFile(join(miniAppRoot, "app.js"), "utf8");
 
   assert.match(html, /<details class="dashboard-disclosure dashboard-inbox hidden" id="dashboardInboxBlock">/);
   assert.match(html, /id="dashboardInboxPreview"/);
-  assert.match(app, /if \(wasHidden\) block\.open = true/);
+  assert.doesNotMatch(app, /if \(wasHidden\) block\.open = true/);
+  assert.equal(app.match(/reviewAcceptanceTitle\(previewState, currentLanguage\)/g)?.length, 2);
   assert.match(app, /smartSaveRecoverySummary\(previewState, currentLanguage/);
 });
 
@@ -1170,7 +1171,7 @@ test("History recovery renders one explicit batch block and one-at-a-time queue"
   assert.match(app, /reviewAcceptanceConfirmMessage/);
   assert.match(app, /window\.confirm/);
   assert.match(app, /historyReviewQueueIds/);
-  assert.match(app, /slice\(0, 1\)/);
+  assert.match(app, /inboxDraftRow\(queueDrafts\[0\], "history"\)/);
   assert.match(app, /button\.disabled = true/);
   assert.match(app, /reviewAcceptanceErrorMessage/);
 });

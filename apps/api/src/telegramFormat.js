@@ -146,6 +146,22 @@ export function formatSavedSummary(total, snapshot, options = {}) {
     ? `${t(language, "overrun")}: <b>${formatMoney(dayOverrun, currency, language)}</b>`
     : `${t(language, "remainingToday")}: <b>${formatMoney(dayRemaining, currency, language)}</b>`;
 
+  const risk = snapshot.reserve?.forecast?.eatenAmount > 0
+    ? `⚠️ ${language === "en" ? "At this pace the reserve will have" : "При таком темпе в резерве останется"} ${formatMoney(snapshot.reserve.forecast.savedAmount, currency, language)}`
+    : null;
+  if (options.compact && options.expenses?.length === 1 && !recovery && forecastPlanDelta <= 0
+      && !plannedToday && !largeToday && !dayOverrun && snapshot.freeRemaining >= 0
+      && !travelMonthEquivalent(snapshot, language).length && !snapshot.reserve?.eatenAmount
+      && (options.expenses[0].budget_impact ?? "regular") === "regular") {
+    return [
+      `✅ <b>${t(language, "savedExpense")}:</b> ${savedLines}`,
+      `<b>${t(language, "today")}</b> · ${remainingLine}`,
+      `<b>${t(language, "month")}</b> · ${t(language, "free")}: <b>${formatMoney(snapshot.freeRemaining, currency, language)}</b>`,
+      `<b>${t(language, "spent")}:</b> ${formatMoney(snapshot.month, currency, language)} / ${formatMoney(snapshot.monthlyBudget, currency, language)}${progress}`,
+      risk
+    ].filter(Boolean).join("\n");
+  }
+
   const lines = [
     `✅ <b>${t(language, "savedExpense")}:</b>`,
     savedLines,
@@ -171,6 +187,7 @@ export function formatSavedSummary(total, snapshot, options = {}) {
     `${t(language, "expectedSpending")}: <b>${formatMoney(snapshot.forecastMonthTotal ?? 0, currency, language)}</b>`
   );
   if (planLine) lines.push(planLine);
+  if (risk) lines.push(risk);
   if (recovery) lines.push("", recovery);
   return lines.join("\n");
 }
@@ -211,6 +228,9 @@ export function formatTotals(command, snapshot, options = {}) {
   if (command === "/today") {
     return [
       `📌 <b>${t(language, "today")}:</b> ${formatMoney(snapshot.today, currency, language)}`,
+      ...(snapshot.dayRemaining == null ? [] : [snapshot.dayOverrun > 0
+        ? `<b>${t(language, "overrun")}:</b> ${formatMoney(snapshot.dayOverrun, currency, language)}`
+        : `<b>${t(language, "remainingToday")}:</b> ${formatMoney(snapshot.dayRemaining, currency, language)}`]),
       `⚡️ <b>${t(language, "safeToSpend")}:</b> ${formatMoney(snapshot.safeToSpendPerDay, currency, language)}/${t(language, "day")}`
     ].join("\n");
   }
@@ -230,7 +250,7 @@ export function formatTotals(command, snapshot, options = {}) {
   if (Number(snapshot.plannedRemaining ?? 0) !== 0) {
     lines.push(`🧾 <b>${t(language, "planned")}:</b> ${formatMoney(snapshot.plannedRemaining, currency, language)}`);
   }
-  lines.push(`🟢 <b>${t(language, "free")}:</b> ${formatMoney(snapshot.freeRemaining, currency, language)}`);
+  lines.push(`${snapshot.freeRemaining < 0 ? "🔴" : "🟢"} <b>${t(language, "free")}:</b> ${formatMoney(snapshot.freeRemaining, currency, language)}`);
   if (snapshot.reserve) {
     const reserveStatus = snapshot.reserve.status === "saved"
       ? (language === "en" ? "Reserve saved" : "Резерв сохранён")
@@ -238,7 +258,11 @@ export function formatTotals(command, snapshot, options = {}) {
         ? (language === "en" ? "Reserve at risk" : "Резерв под угрозой")
         : (language === "en" ? "Reserve used up" : "Резерв съеден");
     lines.push(
-      `🛡 <b>${reserveStatus}:</b> ${formatMoney(snapshot.reserve.eatenAmount, currency, language)}`,
+      `🛡 <b>${reserveStatus}:</b> ${formatMoney(snapshot.reserve.savedAmount, currency, language)}`,
+      ...(snapshot.reserve.eatenAmount > 0
+        ? [`${language === "en" ? "Reserve used" : "Использовано из резерва"}: ${formatMoney(snapshot.reserve.eatenAmount, currency, language)}`] : []),
+      ...(snapshot.reserve.forecast?.eatenAmount > 0
+        ? [`⚠️ ${language === "en" ? "At this pace the reserve will have" : "При таком темпе в резерве останется"} ${formatMoney(snapshot.reserve.forecast.savedAmount, currency, language)}`] : []),
       `💵 <b>${language === "en" ? "Available for regular spending" : "Доступно на обычные расходы"}:</b> ${formatMoney(snapshot.availableRegular, currency, language)}`
     );
   }

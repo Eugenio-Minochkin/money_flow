@@ -3,6 +3,7 @@ import { categories, categoryColor, categoryLabel } from "./categories.js";
 import { categoryIconSvg } from "./categoryIcons.js";
 import { currencyOptions } from "./currencies.js";
 import { findCurrency } from "../../../packages/shared/src/currencies.js";
+import { previewPurchase } from "../../../packages/shared/src/budget.js";
 import { resolveDraftSaveResponse, classifyConfirmOutcome } from "./draftSave.js";
 import { activatePreparedShortcut, handoffPreparedShortcut, prepareShortcutSetup } from "./quickAccessSetup.js";
 import { collectQuickCaptureReviewItems, needsCurrencyChoice, quickCaptureItemNeedsReview } from "./quickCaptureReview.js";
@@ -29,6 +30,7 @@ import {
   buildHistoryRequestParams,
   createCalendarDraft,
   expenseCountLabel,
+  filterHistoryExpenses,
   formatCustomRangeLabel,
   groupByDay,
   historyFilterFromLaunchParams,
@@ -41,7 +43,7 @@ import { createTranslator } from "./i18n.js";
 import { createEditModalController, runEditModalSave } from "./editModal.js";
 import {
   inboxDraftDescription,
-  inboxDraftTotal,
+  inboxDraftAmounts,
   reviewAcceptanceConfirmMessage,
   reviewAcceptanceErrorMessage,
   reviewAcceptancePrimaryAction,
@@ -51,7 +53,7 @@ import {
   smartSaveRecoveryPrimaryAction,
   smartSaveRecoveryReviewAction,
   smartSaveRecoverySummary,
-  smartSaveRecoveryTitle,
+  reviewItemCount,
   shouldShowInboxOnDashboard,
   updateFirstInboxItemCategory
 } from "./inbox.js";
@@ -116,11 +118,18 @@ let draftState = null;
 let draftDirty = false;
 let draftReturnTab = "dashboard";
 let historyState = [];
+let historySearchQuery = "";
 let inboxState = [];
+let inboxRequest = 0;
 let recoveryState = { totalUnresolved: 0, safeCount: 0, reviewCount: 0, safeDraftIds: [], reviewDraftIds: [], drafts: [] };
 let historyReviewQueueIds = [];
 let historyReviewQueueTotal = 0;
 let historyFilterState = historyFilterFromLaunchParams(params);
+const launchCategory = params.get("view") === "history" ? params.get("category") : null;
+const historyFilters = {
+  category: categories.some(([slug]) => slug === launchCategory) ? launchCategory : "",
+  currency: "", tag: "", impact: ""
+};
 let historyCalendarDraft = null;
 let currentLanguage = "en";
 let translate = createTranslator(currentLanguage);
@@ -149,9 +158,10 @@ const settingsSaveQueue = createSettingsSaveQueue({
     if (dashboardState?.user && result.user) dashboardState.user = result.user;
     return settingsStateFromUser(result.user);
   },
-  onError: (_error, confirmed) => {
+  onError: (error, confirmed) => {
     restoreAutosaveControls(confirmed);
-    showToast(t("toast.settingsSaveFailed"));
+    showToast(t(["base_currency_has_history", "reserve_blocks_base_currency_change"].includes(error.message)
+      ? "settings.baseLocked" : "toast.settingsSaveFailed"));
   },
   onIdle: async () => {
     preserveSettingsControlsDuringRefresh = true;
@@ -242,11 +252,13 @@ let shortcutSetupSession = 0;
 let pendingQuickEntry = null;
 document.querySelector("#openQuickEntryButton")?.addEventListener("click", () => {
   resetQuickEntryView();
+  quickEntrySheet.scrollTop = 0;
   quickEntrySheet.classList.remove("hidden"); quickEntryBackdrop.classList.remove("hidden");
   if (quickEntryStatus) quickEntryStatus.textContent = "";
   quickEntryText?.focus();
   void recordQuickAccessEvent("quick_entry_opened");
 });
+document.querySelector("#closeQuickEntry").addEventListener("click", () => quickEntryBackdrop.click());
 quickEntryBackdrop?.addEventListener("click", () => {
   if (quickEntrySubmit?.disabled || quickCaptureDraft) return;
   closeQuickEntry();
@@ -278,6 +290,7 @@ document.querySelector("#cancelQuickCaptureButton")?.addEventListener("click", (
 function quickEntryErrorMessage(error) {
   const code = String(error?.body?.error ?? error?.message ?? "");
   if (code === "amount_not_found") return t("quickEntry.error.amountNotFound");
+  if (code === "purchase_preview_only") return t("purchase.redirect");
   if (code === "paid_provider_limit_reached") return t("quickEntry.error.processingLimit");
   if (code === "paid_provider_disabled") return t("quickEntry.error.processingUnavailable");
   if (/failed to fetch|networkerror|network request failed/i.test(code)) return t("quickEntry.error.network");
@@ -303,6 +316,7 @@ function closeQuickEntry({ force = false } = {}) {
 
 function resetQuickEntryView() {
   quickCaptureDraft = null;
+  document.querySelector("#closeQuickEntry").hidden = false;
   quickEntryForm?.classList.remove("hidden");
   quickCaptureReview?.classList.add("hidden");
   if (quickEntryStatus) quickEntryStatus.textContent = "";
@@ -321,6 +335,8 @@ function renderQuickCaptureSaved(expenses) {
 
 function renderQuickCaptureReview(draft) {
   quickCaptureDraft = draft;
+  quickEntrySheet.scrollTop = 0;
+  document.querySelector("#closeQuickEntry").hidden = true;
   quickCaptureCategorySelections = new Set();
   draftState = draft;
   quickEntryForm?.classList.add("hidden");
@@ -552,8 +568,9 @@ function renderShortcutSetupState() {
   const unavailable = !quickAccessShortcutUrl;
   const prepared = Boolean(quickAccessPreparationId && quickAccessPreparedToken);
   document.querySelector("#quickAccessConfiguredBadge")?.classList.toggle("hidden", !quickAccessConfigured || unavailable);
-  document.querySelector("#quickAccessUnavailableState")?.classList.toggle("hidden", !unavailable);
-  document.querySelector("#retryShortcutSetupConfigButton")?.classList.toggle("hidden", !unavailable);
+  const compact = ["android", "android_x", "tdesktop", "macos", "weba", "webk"].includes(window.Telegram?.WebApp?.platform);
+  document.querySelector("#quickAccessUnavailableState")?.classList.toggle("hidden", compact || !unavailable);
+  document.querySelector("#retryShortcutSetupConfigButton")?.classList.toggle("hidden", compact || !unavailable);
   document.querySelector("#shortcutSetupUnavailableState")?.classList.toggle("hidden", !unavailable);
   document.querySelector("#shortcutSetupReadyState")?.classList.toggle("hidden", !quickAccessConfigured || unavailable || prepared);
   document.querySelector("#shortcutSetupPreparedState")?.classList.toggle("hidden", !prepared || unavailable);
@@ -606,6 +623,17 @@ document.querySelector("#historySearchForm").addEventListener("submit", (event) 
 document.querySelector("#historyLoadStatus")?.addEventListener("click", (event) => {
   if (event.target.closest("[data-history-retry]")) loadHistory().catch(() => {});
 });
+document.querySelector("#retryHistoryInbox").addEventListener("click", () => void loadDashboardInbox());
+for (const key of Object.keys(historyFilters)) {
+  historyFilterSelect(key).addEventListener("change", event => {
+    historyFilters[key] = event.target.value;
+    renderHistoryResults();
+  });
+}
+document.querySelector("#resetHistoryFilters").addEventListener("click", () => {
+  for (const key of Object.keys(historyFilters)) historyFilters[key] = "";
+  renderHistoryResults();
+});
 document.querySelector("#historySearch")?.addEventListener("input", updateHistorySearchClear);
 document.querySelector("#historySearchClear")?.addEventListener("click", () => {
   const search = document.querySelector("#historySearch");
@@ -636,7 +664,21 @@ document.querySelectorAll("[data-tab]").forEach((button) => {
   button.addEventListener("click", () => switchTab(button.dataset.tab));
 });
 document.querySelector("#settingsForm")?.addEventListener("submit", (event) => event.preventDefault());
-for (const selector of ["#baseCurrencyInput", "#displayCurrencyInput", "#displayCurrencyFollowsBaseInput", "#dailyReminderInput", "#timezoneInput"]) {
+document.querySelector("#baseCurrencyInput").addEventListener("change", event => {
+  const old = settingsSaveQueue.confirmed()?.baseCurrency;
+  const next = event.target.value;
+  if (!old || old === next) return;
+  if (!window.confirm(t("settings.baseConfirm", { old, next }))) {
+    event.target.value = old;
+    updateCurrencyPickerSummaries();
+    return;
+  }
+  scheduleSettingsAutosave();
+});
+document.querySelector("#dailyReminderInput").addEventListener("change", event => {
+  document.querySelector("#dailyReminderHour").disabled = !event.target.checked;
+});
+for (const selector of ["#displayCurrencyInput", "#displayCurrencyFollowsBaseInput", "#dailyReminderInput", "#dailyReminderHour", "#plannedReminderAhead", "#timezoneInput"]) {
   document.querySelector(selector)?.addEventListener("change", scheduleSettingsAutosave);
 }
 const travelInput = document.querySelector("#travelCurrencyInput");
@@ -660,7 +702,8 @@ async function saveTravelCurrency(travelCurrency) {
     });
     dashboardState.user.travel_currency = result.travelCurrency;
     travelPicker.open = false;
-    showToast(t("toast.settingsSaved"));
+    showToast(t(result.travelSummary === "failed" ? "travel.sendFailed"
+      : result.travelSummary === "sent" ? "travel.sent" : "toast.settingsSaved"));
   } catch {
     showToast(t("toast.settingsSaveFailed"));
   } finally {
@@ -907,25 +950,28 @@ function renderOtherWarning(warning) {
 
 function renderLargestExpenses(analytics) {
   const list = document.querySelector("#largestExpenses");
+  const sameExpense = analytics.largestWeek && analytics.largestWeek.id === analytics.largestMonth?.id;
+  const weekLabel = sameExpense ? `${t("dashboard.week")} / ${t("dashboard.month")}` : t("dashboard.week");
   const items = [
-    analytics.largestWeek ? [t("dashboard.week"), analytics.largestWeek] : null,
-    analytics.largestMonth ? [t("dashboard.month"), analytics.largestMonth] : null
+    analytics.largestWeek ? [weekLabel, analytics.largestWeek] : null,
+    analytics.largestMonth && !sameExpense ? [t("dashboard.month"), analytics.largestMonth] : null
   ].filter(Boolean);
   if (!items.length) {
     list.innerHTML = `<div class="empty">${t("dashboard.largestEmpty")}</div>`;
     return;
   }
   list.innerHTML = items.map(([label, expense]) => `
-    <article class="expense-row" style="--category-color: ${categoryColor(expense.category_slug)}">
-      <div class="expense-main">
-        <div class="expense-title">${escapeHtml(label)} · ${escapeHtml(expense.description)}</div>
-        <div class="expense-meta">${formatDate(expense.spent_at, currentLanguage, userTimeZone())} · ${escapeHtml(categoryLabel(expense.category_slug, currentLanguage))}</div>
-      </div>
-      <div class="expense-amount">${moneyBase(expense.amount_base)}
+    <button type="button" class="expense-row" data-edit-expense="${escapeAttribute(expense.id)}" style="--category-color: ${categoryColor(expense.category_slug)}">
+      <span class="expense-main">
+        <span class="expense-title">${escapeHtml(label)} · ${escapeHtml(expense.description)}</span>
+        <span class="expense-meta">${formatDate(expense.spent_at, currentLanguage, userTimeZone())} · ${escapeHtml(categoryLabel(expense.category_slug, currentLanguage))}</span>
+      </span>
+      <span class="expense-amount">${moneyBase(expense.amount_base)}
         <em>${moneyDisplay(expense.display?.amount, expense.display?.currency)}</em>
-      </div>
-    </article>
+      </span>
+    </button>
   `).join("");
+  bindExpenseActions(list, items.map(([, expense]) => expense), { returnTab: "dashboard" });
 }
 
 function renderTopTags(items) {
@@ -983,7 +1029,13 @@ function renderMonthlyForecast(snapshot, analytics) {
       ? t("monthlyForecast.summaryAboveBudget", { amount: moneyBase(Math.abs(difference)) })
       : t("monthlyForecast.summaryWithinBudget", { amount: moneyBase(Math.abs(difference)) }))
     : t("monthlyForecast.withinBudget"));
-  if (forecastSection) forecastSection.dataset.state = isOverBudget ? "danger" : "good";
+  const reserveRisk = snapshot.reserve?.forecast?.eatenAmount > 0;
+  if (reserveRisk && !isOverBudget) {
+    setText("#forecastSummaryStatus", t("forecast.reserve", {
+      left: moneyBase(snapshot.reserve.forecast.savedAmount), total: moneyBase(snapshot.reserve.amount)
+    }));
+  }
+  if (forecastSection) forecastSection.dataset.state = isOverBudget ? "danger" : reserveRisk ? "warn" : "good";
   setText("#forecastAmount", moneyBase(forecast));
   setText("#forecastAmountDisplay", displayText(displayForecast));
   setText("#forecastExplanation", t("monthlyForecast.explanation", { spentSoFar: moneyBase(spentSoFar) }));
@@ -1048,11 +1100,14 @@ function setHistoryLoadState(state) {
 
 async function loadDashboardInbox() {
   if (accountDeleted) return;
-  const inbox = await api(`/api/drafts/recovery-preview?telegramUserId=${encodeURIComponent(telegramUserId)}`);
-  if (accountDeleted) return;
-  recoveryState = inbox;
-  inboxState = inbox.drafts ?? [];
+  const request = ++inboxRequest;
+  const inbox = await api(`/api/drafts/recovery-preview?telegramUserId=${encodeURIComponent(telegramUserId)}`).catch(() => null);
+  if (accountDeleted || request !== inboxRequest) return;
+  document.querySelector("#historyInboxError").classList.toggle("hidden", Boolean(inbox));
+  recoveryState = inbox ?? { drafts: [] };
+  inboxState = recoveryState.drafts ?? [];
   renderDashboardInboxDrafts(recoveryState);
+  renderInboxDrafts(recoveryState);
 }
 
 async function saveSafeRecoveryDrafts() {
@@ -1119,21 +1174,44 @@ async function performHistoryLoad() {
   markStartup("history_request_start");
   const search = document.querySelector("#historySearch").value.trim();
   const params = buildHistoryRequestParams(telegramUserId, search, historyFilterState);
-  const [data, inbox] = await Promise.all([
-    api(`/api/expenses?${params.toString()}`),
-    api(`/api/drafts/recovery-preview?telegramUserId=${encodeURIComponent(telegramUserId)}`)
-  ]);
+  void loadDashboardInbox();
+  const data = await api(`/api/expenses?${params.toString()}`);
   if (accountDeleted) return;
   historyState = data.expenses ?? [];
-  recoveryState = inbox;
-  inboxState = inbox.drafts ?? [];
-  renderDashboardInboxDrafts(recoveryState);
-  renderInboxDrafts(recoveryState);
-  renderHistory(historyState);
-  renderHistoryPeriodSummary(historyState);
-  renderHistoryAnalytics(historyState);
+  historySearchQuery = search;
+  renderHistoryResults();
   updateHistorySearchClear();
   markStartup("history_request_finish");
+}
+
+function historyFilterSelect(key) {
+  return document.getElementById(`history${key[0].toUpperCase()}${key.slice(1)}`);
+}
+
+function renderHistoryResults() {
+  const labels = [];
+  function fill(key, values, label = value => value) {
+    const select = historyFilterSelect(key);
+    const selected = historyFilters[key];
+    const options = new Set(values.filter(Boolean));
+    if (selected) {
+      options.add(selected);
+      labels.push(label(selected));
+    }
+    select.replaceChildren(new Option(t("history.any"), ""));
+    for (const value of options) select.add(new Option(label(value), value));
+    select.value = selected;
+  }
+  fill("category", categories.map(([slug]) => slug), slug => categoryLabel(slug, currentLanguage));
+  fill("currency", historyState.map(expense => expense.currency_original));
+  fill("tag", historyState.flatMap(expense => expense.tags ?? []), tag => `#${tag}`);
+  fill("impact", ["regular", "planned", "large_oneoff"], impact => t(`history.${impact}`));
+  setText("#historyFilterSelection", labels.join(" · "));
+  document.querySelector("#resetHistoryFilters").disabled = labels.length === 0;
+  const rows = filterHistoryExpenses(historyState, historyFilters);
+  renderHistory(rows);
+  renderHistoryPeriodSummary(rows);
+  renderHistoryAnalytics(rows);
 }
 
 function selectHistoryPeriod(period) {
@@ -1269,6 +1347,10 @@ function updateHistoryFilterCurrent() {
 
 function historyPeriodLabel() {
   const period = historyFilterState.period;
+  if (period === "month" && historyFilterState.monthKey) {
+    return new Intl.DateTimeFormat(currentLanguage, { month: "long", year: "numeric", timeZone: "UTC" })
+      .format(new Date(`${historyFilterState.monthKey}-01`));
+  }
   if (period === "custom" && historyFilterState.fromDate && historyFilterState.toDate) {
     return formatCustomRangeLabel(historyFilterState.fromDate, historyFilterState.toDate, currentLanguage);
   }
@@ -1284,7 +1366,7 @@ function historyPeriodLabel() {
 
 function historyPeriodTitle() {
   const period = historyFilterState.period;
-  if (period === "custom" && historyFilterState.fromDate && historyFilterState.toDate) {
+  if ((period === "custom" || historyFilterState.monthKey) && historyFilterState.fromDate && historyFilterState.toDate) {
     return t("history.total.custom", {
       range: formatCustomRangeLabel(historyFilterState.fromDate, historyFilterState.toDate, currentLanguage)
     });
@@ -1304,7 +1386,7 @@ function renderHistoryPeriodSummary(expenses) {
   if (!summary) return;
   const total = periodTotal(expenses);
   const count = expenses.length;
-  const title = historySummaryKey(document.querySelector("#historySearch")?.value)
+  const title = Object.values(historyFilters).some(Boolean) || historySummaryKey(historySearchQuery)
     ? t("history.total.filtered")
     : historyPeriodTitle();
   summary.innerHTML = `
@@ -1321,8 +1403,8 @@ function updateHistorySearchClear() {
   document.querySelector("#historySearchClear")?.classList.toggle("hidden", !hasSearch);
 }
 
-function renderHistoryAnalytics(expenses) {
-  const analytics = buildHistoryAnalytics(expenses);
+function renderHistoryAnalytics(expenses, categoryLimit) {
+  const analytics = buildHistoryAnalytics(expenses, categoryLimit);
   const disclosure = document.querySelector("#historyAnalytics");
   disclosure?.classList.toggle("hidden", analytics.count === 0);
   if (!analytics.count) return;
@@ -1337,33 +1419,46 @@ function renderHistoryAnalytics(expenses) {
   setText("#historyDonutTotal", moneyBase(analytics.total));
   setText("#historyDonutCount", expenseCountLabel(analytics.count, currentLanguage));
 
+  const segmentColor = item => item.slugs ? "var(--usd)" : categoryColor(item.category_slug);
+  const share = new Intl.NumberFormat(currentLanguage, { maximumFractionDigits: 1 });
   let cursor = 0;
   const segments = analytics.categories.map((item, index) => {
     const start = cursor;
     cursor = index === analytics.categories.length - 1 ? 100 : cursor + item.share;
-    return `${categoryColor(item.category_slug)} ${start}% ${cursor}%`;
+    return `${segmentColor(item)} ${start}% ${cursor}%`;
   });
   const donut = document.querySelector("#historyCategoryDonut");
   if (donut) donut.style.background = `conic-gradient(${segments.join(", ")})`;
 
   const ranking = document.querySelector("#historyCategoryRanking");
   ranking.innerHTML = analytics.categories.map((item) => `
-    <div class="history-category-rank" style="--category-color:${categoryColor(item.category_slug)}">
-      <span>${escapeHtml(categoryLabel(item.category_slug, currentLanguage))}</span>
-      <strong>${escapeHtml(moneyBase(item.amount))} · ${item.share.toFixed(1)}%</strong>
-    </div>
+    <button type="button" class="history-category-rank" data-history-category="${escapeAttribute(item.category_slug)}" style="--category-color:${segmentColor(item)}">
+      <span>${escapeHtml(item.slugs ? t("history.remainder") : categoryLabel(item.category_slug, currentLanguage))}</span>
+      <strong>${escapeHtml(moneyBase(item.amount))} · ${item.amount > 0 && item.share < 0.1 ? "&lt;" + share.format(0.1) : share.format(item.share)}%</strong>
+    </button>
   `).join("");
+  ranking.querySelectorAll("[data-history-category]").forEach(button => {
+    button.addEventListener("click", () => {
+      const category = button.dataset.historyCategory;
+      if (category === "remainder") return renderHistoryAnalytics(expenses, Infinity);
+      historyFilters.category = category;
+      disclosure.open = false;
+      renderHistoryResults();
+      document.querySelector("#historyRefinements").scrollIntoView({ block: "nearest" });
+    });
+  });
 
   const top = document.querySelector("#historyTopExpenses");
   top.innerHTML = analytics.topExpenses.map((expense) => historyAnalyticsExpenseRow(expense)).join("");
+  bindExpenseActions(top, analytics.topExpenses);
 }
 
 function historyAnalyticsExpenseRow(expense) {
-  return `<div class="history-analytics-expense" style="--category-color:${categoryColor(expense.category_slug)}">
+  return `<button type="button" class="history-analytics-expense" data-edit-expense="${escapeAttribute(expense.id)}" style="--category-color:${categoryColor(expense.category_slug)}">
     <span class="dashboard-expense-icon" aria-hidden="true">${categoryIconSvg(expense.category_slug)}</span>
     <span><strong>${escapeHtml(expense.description)}</strong><small>${escapeHtml(categoryLabel(expense.category_slug, currentLanguage))}</small></span>
     <b>${escapeHtml(moneyBase(expense.amount_base ?? 0))}</b>
-  </div>`;
+  </button>`;
 }
 
 async function loadDraft(id, options = {}) {
@@ -1682,6 +1777,45 @@ function heroDetailRow(labelKey, value, modifier = "") {
   `;
 }
 
+const privacyButton = document.querySelector("#togglePrivacy");
+privacyButton.addEventListener("click", () => {
+  const hidden = document.body.classList.toggle("amounts-hidden");
+  privacyButton.setAttribute("aria-pressed", String(hidden));
+  privacyButton.dataset.i18nAriaLabel = hidden ? "privacy.show" : "privacy.hide";
+  privacyButton.setAttribute("aria-label", t(privacyButton.dataset.i18nAriaLabel));
+});
+
+const purchasePrice = document.querySelector("#purchasePrice");
+document.querySelector("#previewPurchase").addEventListener("click", () => {
+  purchasePrice.value = "";
+  setText("#purchaseLabel", t("purchase.label", { currency: dashboardState.user.base_currency }));
+  setText("#purchaseResult", "");
+  openEditModal({ form: document.querySelector("#purchasePreview"), titleText: t("purchase.title") });
+  purchasePrice.focus();
+});
+purchasePrice.addEventListener("input", () => {
+  const text = purchasePrice.value.trim().replace(",", ".");
+  const snapshot = dashboardState.snapshot;
+  const result = /^(?:\d+|\d{1,3}(?:[ \u00a0\u202f]\d{3})+)(?:\.\d{1,2})?$/.test(text)
+    ? previewPurchase(snapshot, Number(text.replace(/\s/g, ""))) : null;
+  const output = document.querySelector("#purchaseResult");
+  if (!result) {
+    output.textContent = text ? t("purchase.invalid") : "";
+    return;
+  }
+  const row = (key, value) => `<div class="purchase-row"><span>${t(key)}</span><strong>${escapeHtml(moneyBase(value))}</strong></div>`;
+  output.dataset.state = result.shortfall ? "danger" : result.reserveUsed ? "warn" : "good";
+  output.innerHTML = [
+    result.shortfall ? row("purchase.short", result.shortfall) : row("purchase.free", result.free),
+    row("purchase.before", snapshot.freeRemaining),
+    snapshot.plannedRemaining ? row("purchase.planned", snapshot.plannedRemaining) : "",
+    result.reserveUsed ? row("purchase.reserve", result.reserveUsed) : "",
+    snapshot.reserve?.amount ? row("purchase.left", result.reserveLeft) : "",
+    result.perDay == null ? "" : row("purchase.pace", result.perDay),
+    `<small class="settings-hint">${t("purchase.note")}</small>`
+  ].join("");
+});
+
 function bindHeroDetails() {
   const toggle = document.querySelector("#heroDetailsToggle");
   const panel = document.querySelector("#heroTooltip");
@@ -1768,7 +1902,7 @@ function renderSettingsControls(user) {
   document.querySelector("#interfaceThemeInput").value = currentTheme;
   renderTimezoneOptions(user.timezone);
   document.querySelector("#usdThbRateInput").value = Number(user.usd_thb_rate ?? 32.65);
-  document.querySelector("#dailyReminderInput").checked = user.daily_entry_reminder_enabled !== false;
+  renderReminderControls(settingsStateFromUser(user));
   const reserve = dashboardState?.reserveInstance;
   const template = dashboardState?.reserveTemplate;
   document.querySelector("#reserveAmountInput").value = ["active", "disabled"].includes(reserve?.status)
@@ -1896,11 +2030,18 @@ function renderPlannedNotice(items) {
   bindPlannedActions(notice, items);
 }
 
+function relativePlanDay(date) {
+  // Both keys are calendar dates in the profile time zone, including across DST.
+  const days = (Date.parse(date) - Date.parse(localTodayYmd())) / 86400000;
+  return new Intl.RelativeTimeFormat(currentLanguage, { numeric: "auto" }).format(days, "day");
+}
+
 function plannedFutureRowHtml(entry) {
   const item = entry.item;
   const occurrenceDate = entry.occurrence?.occurrence_date ?? entry.date;
   const metaParts = [
     formatDateOnly(occurrenceDate, currentLanguage, "UTC"),
+    relativePlanDay(entry.occurrence.occurrence_date),
     moneyBase(item.amount_base ?? item.amount)
   ];
   const displayText = moneyDisplay(item.display?.amount, item.display?.currency);
@@ -1927,7 +2068,7 @@ function plannedDueRowHtml(entry, titleKey) {
   const displayCurrency = item.display?.currency;
   const displayAmount = item.display?.amount;
   const baseAmount = moneyBase(item.amount_base ?? item.amount);
-  const metaParts = [dateLabel, baseAmount];
+  const metaParts = isToday ? [dateLabel, baseAmount] : [dateLabel, relativePlanDay(occurrence.occurrence_date), baseAmount];
   const displayText = moneyDisplay(displayAmount, displayCurrency);
   if (displayText && displayCurrency && String(displayCurrency).toUpperCase() !== String(item.base_currency ?? "").toUpperCase()) {
     metaParts.push(displayText);
@@ -1975,22 +2116,32 @@ function renderTopCategories(items, monthTotal) {
     const total = Number(item.total);
     const percent = monthTotal > 0 ? Math.round((total / monthTotal) * 100) : 0;
     return `
-      <div class="bar-row" style="--category-color: ${categoryColor(item.category_slug)}">
-        <div class="bar-row-top">
+      <button type="button" class="bar-row" data-category="${escapeAttribute(item.category_slug)}" style="--category-color: ${categoryColor(item.category_slug)}">
+        <span class="bar-row-top">
           <span>${escapeHtml(categoryLabel(item.category_slug, currentLanguage))}</span>
           <strong>${moneyBase(total)} · ${percent}%</strong>
-        </div>
-        <div class="bar-row-display">${moneyDisplay(item.display?.amount, item.display?.currency)}</div>
-        <div class="bar-track"><div class="bar-fill" style="width: ${Math.min(percent, 100)}%"></div></div>
-      </div>
+        </span>
+        <span class="bar-row-display">${moneyDisplay(item.display?.amount, item.display?.currency)}</span>
+        <span class="bar-track"><span class="bar-fill" style="width: ${Math.min(percent, 100)}%"></span></span>
+      </button>
     `;
   }).join("");
+  list.querySelectorAll("[data-category]").forEach(button => {
+    button.addEventListener("click", () => {
+      document.querySelector("#historySearch").value = "";
+      for (const key of Object.keys(historyFilters)) historyFilters[key] = "";
+      historyFilters.category = button.dataset.category;
+      selectHistoryPeriod("month");
+      switchTab("history");
+    });
+  });
 }
 
 function renderLatest(expenses) {
   const list = document.querySelector("#latestExpenses");
   if (!expenses.length) {
-    list.innerHTML = `<div class="empty">${t("history.noExpenses")}</div>`;
+    list.innerHTML = `<button class="first-expense" type="button">${t("quickEntry.first")}<small>${escapeHtml(quickEntryText.placeholder)}</small></button>`;
+    list.querySelector("button").onclick = () => document.querySelector("#openQuickEntryButton").click();
     return;
   }
   list.innerHTML = expenses.slice(0, 3).map(dashboardExpenseRow).join("");
@@ -2013,7 +2164,7 @@ function dashboardExpenseRow(expense) {
       </span>
       <span class="dashboard-expense-amount">
         <strong>${formatMoney(amount, currency)}</strong>
-        <em>${moneyDisplay(expense.display?.amount, expense.display?.currency)}</em>
+        <em>${moneyDisplay(expense.display?.amount, expense.display?.currency, currency)}</em>
       </span>
     </button>
   `;
@@ -2023,7 +2174,7 @@ function renderHistory(expenses) {
   const list = document.querySelector("#historyList");
   const savedHeading = document.querySelector("#historySavedHeading");
   if (!expenses.length) {
-    const searching = document.querySelector("#historySearch")?.value.trim();
+    const searching = Object.values(historyFilters).some(Boolean) || historySearchQuery;
     list.innerHTML = `<div class="empty">${escapeHtml(searching ? t("history.empty") : t("history.periodEmpty"))}</div>`;
     savedHeading?.classList.add("hidden");
     return;
@@ -2077,29 +2228,10 @@ function renderInboxDrafts(previewState) {
   }
   const progress = Math.max(1, historyReviewQueueTotal - queueDrafts.length + 1);
   list.classList.remove("hidden");
-  list.innerHTML = queueDrafts.slice(0, 1).map((draft) => {
-    const total = inboxDraftTotal(draft);
-    const description = inboxDraftDescription(draft);
-    return `
-      <div class="history-review-progress">${currentLanguage === "ru" ? `${progress} из ${historyReviewQueueTotal}` : `${progress} of ${historyReviewQueueTotal}`}</div>
-      <article class="expense-row inbox-draft-row" data-inbox-location="history" data-draft-row="${draft.id}" style="--category-color: #b84d7a">
-        <div class="expense-main">
-          <div class="expense-title">${escapeHtml(description)}</div>
-          <div class="expense-meta">${formatDate(draft.created_at, currentLanguage, userTimeZone())} · ${draft.items.length} ${t("history.rows")} · ${moneyBase(total)}</div>
-          <div class="button-row inbox-category-row">
-            ${inboxCategoryButtons(draft)}
-          </div>
-        </div>
-        <div class="expense-actions">
-          <div class="button-row compact">
-            <button type="button" data-confirm-draft="${draft.id}">${t("actions.confirm")}</button>
-            <button type="button" class="ghost-button" data-open-draft="${draft.id}">${t("actions.open")}</button>
-            <button type="button" class="danger-button" data-cancel-draft="${draft.id}">${t("actions.cancel")}</button>
-          </div>
-        </div>
-      </article>
-    `;
-  }).join("");
+  list.innerHTML = `
+    <div class="history-review-progress">${currentLanguage === "ru" ? `Черновик ${progress} из ${historyReviewQueueTotal}` : `Draft ${progress} of ${historyReviewQueueTotal}`}</div>
+    ${inboxDraftRow(queueDrafts[0], "history")}
+  `;
   bindInboxActions(list);
 }
 
@@ -2111,7 +2243,7 @@ function renderDashboardInboxDrafts(previewState) {
   const preview = document.querySelector("#dashboardInboxPreview");
   const saveButton = document.querySelector("#saveSafeDraftsButton");
   const reviewButton = document.querySelector("#reviewRecoveryDraftsButton");
-  const wasHidden = block.classList.contains("hidden");
+  saveButton.classList.toggle("hidden", !drafts.length || !previewState.safeCount);
   if (!shouldShowInboxOnDashboard(drafts)) {
     block.classList.add("hidden");
     block.open = false;
@@ -2120,38 +2252,36 @@ function renderDashboardInboxDrafts(previewState) {
     return;
   }
   block.classList.remove("hidden");
-  if (wasHidden) block.open = true;
-  title.textContent = smartSaveRecoveryTitle(previewState.totalUnresolved, currentLanguage);
+  title.textContent = reviewAcceptanceTitle(previewState, currentLanguage);
   preview.textContent = smartSaveRecoverySummary(previewState, currentLanguage);
   saveButton.textContent = smartSaveRecoveryPrimaryAction(previewState.safeCount, currentLanguage);
-  saveButton.classList.toggle("hidden", !previewState.safeCount);
-  reviewButton.textContent = smartSaveRecoveryReviewAction(previewState.reviewCount, currentLanguage);
+  reviewButton.textContent = smartSaveRecoveryReviewAction(reviewItemCount(previewState), currentLanguage);
   reviewButton.classList.toggle("hidden", !previewState.reviewCount);
   const reviewIds = new Set((previewState.reviewDraftIds ?? []).map(String));
   const reviewDrafts = drafts.filter((draft) => reviewIds.has(String(draft.id)));
-  list.innerHTML = reviewDrafts.slice(0, 2).map((draft) => {
-    const total = inboxDraftTotal(draft);
-    const description = inboxDraftDescription(draft);
-    return `
-      <article class="expense-row inbox-draft-row" data-inbox-location="dashboard" data-draft-row="${draft.id}" style="--category-color: #b84d7a">
-        <div class="expense-main">
-          <div class="expense-title">${escapeHtml(description)}</div>
-          <div class="expense-meta">${formatDate(draft.created_at, currentLanguage, userTimeZone())} · ${draft.items.length} ${t("history.rows")} · ${moneyBase(total)}</div>
-          <div class="button-row inbox-category-row">
-            ${inboxCategoryButtons(draft)}
-          </div>
-        </div>
-        <div class="expense-actions">
-          <div class="button-row compact">
-            <button type="button" data-confirm-draft="${draft.id}">${t("actions.confirm")}</button>
-            <button type="button" class="ghost-button" data-open-draft="${draft.id}">${t("actions.open")}</button>
-            <button type="button" class="danger-button" data-cancel-draft="${draft.id}">${t("actions.cancel")}</button>
-          </div>
-        </div>
-      </article>
-    `;
-  }).join("");
+  list.innerHTML = (reviewDrafts.length ? reviewDrafts : drafts).slice(0, 2)
+    .map(draft => inboxDraftRow(draft, "dashboard")).join("");
   bindInboxActions(list);
+}
+
+function inboxDraftRow(draft, location) {
+  const id = escapeAttribute(draft.id);
+  return `
+    <article class="expense-row inbox-draft-row" data-inbox-location="${location}" data-draft-row="${id}" style="--category-color: #b84d7a">
+      <div class="expense-main">
+        <div class="expense-title">${escapeHtml(inboxDraftDescription(draft))}</div>
+        <div class="expense-meta">${formatDate(draft.created_at, currentLanguage, userTimeZone())} · ${escapeHtml(inboxDraftAmounts(draft, currentLanguage))}</div>
+        ${draft.items.length === 1 ? `<div class="button-row inbox-category-row">${inboxCategoryButtons(draft)}</div>` : ""}
+      </div>
+      <div class="expense-actions">
+        <div class="button-row compact">
+          <button type="button" data-confirm-draft="${id}">${t("actions.confirm")}</button>
+          <button type="button" class="ghost-button" data-open-draft="${id}">${t("actions.open")}</button>
+          <button type="button" class="danger-button" data-cancel-draft="${id}">${t("actions.cancel")}</button>
+        </div>
+      </div>
+    </article>
+  `;
 }
 
 function inboxCategoryButtons(draft) {
@@ -2165,7 +2295,7 @@ function inboxCategoryButtons(draft) {
     ["other", currentLanguage === "ru" ? "Другое" : "Other"]
   ];
   return quickCategories.map(([slug, label]) => `
-    <button type="button" class="ghost-button ${first.category_slug === slug ? "active-chip" : ""}" data-inbox-draft="${draft.id}" data-inbox-category="${slug}">
+    <button type="button" class="ghost-button ${first.category_slug === slug ? "active-chip" : ""}" data-inbox-draft="${escapeAttribute(draft.id)}" data-inbox-category="${slug}">
       ${escapeHtml(label)}
     </button>
   `).join("");
@@ -2277,7 +2407,7 @@ function expenseRow(expense) {
         <span class="expense-meta">${formatDate(expense.spent_at, currentLanguage, userTimeZone())} · ${escapeHtml(categoryLabel(expense.category_slug, currentLanguage))}${tags ? ` · ${escapeHtml(tags)}` : ""}</span>
       </span>
       <span class="expense-amount history-expense-amount">${formatMoney(expense.amount_original, expense.currency_original)}
-        <em>${moneyDisplay(expense.display?.amount, expense.display?.currency)}</em>
+        <em>${moneyDisplay(expense.display?.amount, expense.display?.currency, expense.currency_original)}</em>
       </span>
     </button>
   `;
@@ -2379,7 +2509,7 @@ function renderPlannedForm(item = {}, { mode = "create", sourcePlannedExpenseId 
     </div>
     <label>
       <span>${t("forms.category")}</span>
-      <select name="planned-category_slug">${categories.map(([slug]) => option(slug, item.category_slug, categoryLabel(slug, currentLanguage))).join("")}</select>
+      <select name="planned-category_slug" required>${item.category_slug ? "" : `<option value="" disabled selected>${t("plan.pickCategory")}</option>`}${categories.map(([slug]) => option(slug, item.category_slug, categoryLabel(slug, currentLanguage))).join("")}</select>
     </label>
     ${plannedTags}
     <div class="button-row edit-modal__actions">
@@ -2415,8 +2545,13 @@ function renderPlannedExpenses(items) {
     return;
   }
   const today = plannedCalendarToday();
-  list.innerHTML = items.map((item) => {
+  const groups = { overdue: [], unpaid: [], paid: [] };
+  for (const item of items) {
     const status = plannedPaymentStatus(item, today);
+    const date = nextUnpaidPlannedItem([item], today)?.occurrence.occurrence_date;
+    groups[status].push({ item, status, date });
+  }
+  function renderCard({ item, status, date }) {
     const paid = status === "paid";
     const progress = plannedPaymentProgressLabel(item, status, today);
     const badge = `<span class="planned-expense-card__status planned-expense-card__status--${status}">${escapeHtml(progress)}</span>`;
@@ -2432,10 +2567,10 @@ function renderPlannedExpenses(items) {
         <span class="dashboard-expense-icon" aria-hidden="true">${categoryIconSvg(item.category_slug)}</span>
         <span class="planned-expense-card__content">
           <strong>${escapeHtml(item.description)}</strong>
-          <span class="planned-expense-card__meta">${recurrenceLabel(item)} · ${escapeHtml(categoryLabel(item.category_slug, currentLanguage))}</span>
+          <span class="planned-expense-card__meta">${date ? relativePlanDay(date) + " · " : ""}${recurrenceLabel(item)} · ${escapeHtml(categoryLabel(item.category_slug, currentLanguage))}</span>
           ${paid ? "" : badge}
         </span>
-        <span class="planned-expense-card__amount">${formatMoney(item.amount, item.currency)}<em>${moneyDisplay(item.display?.amount, item.display?.currency)}</em></span>
+        <span class="planned-expense-card__amount">${formatMoney(item.amount, item.currency)}<em>${moneyDisplay(item.display?.amount, item.display?.currency, item.currency)}</em></span>
       </button>
       <div class="planned-expense-card__actions">
         ${paid ? badge : `<button type="button" data-pay-planned="${escapeAttribute(item.id)}">${t("actions.pay")}</button>`}
@@ -2449,6 +2584,15 @@ function renderPlannedExpenses(items) {
       </div>
     </article>
   `;
+  }
+  list.innerHTML = Object.entries(groups).map(([key, entries]) => {
+    if (!entries.length) return "";
+    const cards = entries.sort((a, b) => (a.date ?? "z").localeCompare(b.date ?? "z")).map(renderCard).join("");
+    const label = t({ overdue: "plan.statusOverdue", unpaid: "plan.upcoming", paid: "plan.statusPaid" }[key]);
+    if (key === "paid" && entries.length >= 3) {
+      return `<details class="paid-plans"><summary>${label} · ${entries.length}</summary>${cards}</details>`;
+    }
+    return `<h3 class="plan-group-heading">${label}</h3>${cards}`;
   }).join("");
   bindPlannedActions(list, items);
 }
@@ -2628,9 +2772,14 @@ function bindPlannedActions(container, items) {
         const body = { telegramUserId };
         if (button.dataset.occurrenceDate) body.occurrenceDate = button.dataset.occurrenceDate;
         await api(`/api/planned-expenses/${button.dataset.payPlanned}/pay`, { method: "POST", body });
-        await loadDashboard();
-        await loadHistory();
-        showToast(t("toast.paymentSaved"));
+        // The payment is committed. A stale copy on either tab must not offer a second Pay.
+        for (const copy of document.querySelectorAll("[data-pay-planned]")) {
+          if (copy.dataset.payPlanned !== button.dataset.payPlanned) continue;
+          copy.disabled = true;
+          copy.textContent = t("toast.paymentSaved");
+        }
+        const reads = await Promise.allSettled([loadDashboard(), loadHistory()]);
+        showToast(t(reads.some(read => read.status === "rejected") ? "plan.refreshWarning" : "toast.paymentSaved"));
       } catch (error) {
         button.disabled = false;
         button.textContent = originalLabel;
@@ -2730,6 +2879,16 @@ function renderDraftEditor(draft) {
   draftDirty = false;
 }
 
+function openRepeatedDraft(draft, returnTab) {
+  closeEditModal();
+  draftReturnTab = returnTab;
+  draftState = draft;
+  const section = document.querySelector("#draftEditorSection");
+  document.querySelector(`#${returnTab}Tab`).prepend(section);
+  renderDraftEditor(draft);
+  section.scrollIntoView({ block: "start" });
+}
+
 function renderExpenseEditor(expense, options = {}) {
   if (!expense) return;
   const form = document.querySelector("#expenseForm");
@@ -2748,15 +2907,40 @@ function renderExpenseEditor(expense, options = {}) {
         <button type="submit">${t("actions.saveExpense")}</button>
         <button type="button" class="danger-button" data-delete-expense="${escapeAttribute(expense.id)}">${t("actions.delete")}</button>
       </div>
+      ${expense.budget_impact === "planned" ? "" : `<button type="button" class="ghost-button" id="repeatExpense">${t("actions.repeatExpense")}</button>`}
     </div>
   `;
-  form.onsubmit = (event) => saveExpense(event, expense);
+  let repeatRequestId;
+  const repeat = form.querySelector("#repeatExpense");
+  // Copy the saved expense only. Never silently discard unsaved edits.
+  form.oninput = repeat ? () => { repeat.disabled = true; } : null;
+  repeat?.addEventListener("click", async () => {
+    if (draftDirty && !window.confirm(t("confirmations.closeWithoutSaving"))) return;
+    repeat.disabled = true;
+    form.inert = true;
+    try {
+      repeatRequestId ??= crypto.randomUUID();
+      const { draft } = await api("/api/quick-entry", {
+        method: "POST", body: { telegramUserId, clientRequestId: repeatRequestId, repeatExpenseId: String(expense.id) }
+      });
+      if (!repeat.isConnected || form.closest(".hidden")) return;
+      openRepeatedDraft(draft, options.returnTab ?? "history");
+    } catch {
+      if (!repeat.isConnected) return;
+      repeat.disabled = false;
+      showToast(t("toast.repeatFailed"));
+    } finally {
+      if (repeat.isConnected) form.inert = false;
+    }
+  });
+  form.onsubmit = (event) => saveExpense(event, expense).catch(showError);
   form.querySelector("[data-delete-expense]").addEventListener("click", (event) => {
     deleteExpense(expense, event.currentTarget).catch(showError);
   });
   openEditModal({
     form,
-    titleText: currentLanguage === "ru" ? `Расход: ${expense.description}` : `Expense: ${expense.description}`
+    titleText: currentLanguage === "ru" ? `Расход: ${expense.description}` : `Expense: ${expense.description}`,
+    onClose: () => { form.inert = false; }
   });
 }
 
@@ -3263,6 +3447,7 @@ async function savePlanned(event, {
       showToast(t("reserve.plannedChangeError"));
       return;
     }
+    if (error.message === "planned_schedule_linked") return showToast(t("plan.linked"));
     throw error;
   }
   showToast(plannedId ? t("toast.plannedSaved") : t("toast.plannedAdded"));
@@ -3314,6 +3499,13 @@ function input(name) {
   return document.querySelector(`[name="${name}"]`);
 }
 
+function renderReminderControls(settings) {
+  document.querySelector("#dailyReminderInput").checked = settings.dailyEntryReminderEnabled;
+  document.querySelector("#dailyReminderHour").disabled = !settings.dailyEntryReminderEnabled;
+  document.querySelector("#dailyReminderHour").value = String(settings.dailyReminderHour);
+  document.querySelector("#plannedReminderAhead").checked = settings.plannedReminderAhead;
+}
+
 function settingsStateFromUser(user = {}) {
   return {
     monthlyBudgetAmount: Math.round(Number(user.monthly_budget_amount ?? 45000)),
@@ -3321,6 +3513,8 @@ function settingsStateFromUser(user = {}) {
     displayCurrency: user.display_currency ?? "USD",
     displayCurrencyFollowsBase: user.display_currency_follows_base === true,
     dailyEntryReminderEnabled: user.daily_entry_reminder_enabled !== false,
+    dailyReminderHour: Number(user.daily_reminder_hour ?? 22),
+    plannedReminderAhead: user.planned_reminder_ahead === true,
     interfaceLanguage: user.interface_language === "ru" ? "ru" : "en",
     interfaceTheme: user.interface_theme === "dark" ? "dark" : "light",
     timezone: normalizeSettingsTimeZone(user.timezone),
@@ -3336,6 +3530,8 @@ function collectAutosaveSettingsState() {
     displayCurrency: document.querySelector("#displayCurrencyInput")?.value ?? "USD",
     displayCurrencyFollowsBase: document.querySelector("#displayCurrencyFollowsBaseInput")?.checked === true,
     dailyEntryReminderEnabled: document.querySelector("#dailyReminderInput")?.checked === true,
+    dailyReminderHour: Number(document.querySelector("#dailyReminderHour").value),
+    plannedReminderAhead: document.querySelector("#plannedReminderAhead").checked,
     interfaceLanguage: document.querySelector("#interfaceLanguageInput")?.value ?? "en",
     interfaceTheme: document.querySelector("#interfaceThemeInput")?.value ?? "light",
     timezone: document.querySelector("#timezoneInput")?.value ?? "Asia/Bangkok",
@@ -3349,7 +3545,7 @@ function restoreAutosaveControls(settings) {
   renderSettingsCurrencies(settings.baseCurrency, settings.displayCurrency);
   document.querySelector("#displayCurrencyFollowsBaseInput").checked = settings.displayCurrencyFollowsBase === true;
   applyDisplayCurrencyFollowsBase();
-  document.querySelector("#dailyReminderInput").checked = settings.dailyEntryReminderEnabled;
+  renderReminderControls(settings);
   document.querySelector("#interfaceLanguageInput").value = settings.interfaceLanguage;
   document.querySelector("#interfaceThemeInput").value = settings.interfaceTheme;
   renderTimezoneOptions(settings.timezone);
@@ -3404,9 +3600,7 @@ function applyLanguage(language) {
   renderReserveSettings();
   updateHistoryFilterChips();
   if (historyCalendarDraft) renderHistoryCalendar();
-  renderHistory(historyState);
-  renderHistoryPeriodSummary(historyState);
-  renderHistoryAnalytics(historyState);
+  renderHistoryResults();
   setHistoryLoadState(historyLoadState);
   renderPlannedArchive();
   rerenderDashboardLanguageState();
@@ -3464,6 +3658,7 @@ function setHtml(selector, html) {
 }
 
 function showError(error) {
+  if (error.message === "expense_linked_to_plan") return showToast(t("plan.linked"));
   document.querySelector("#latestExpenses").innerHTML = `<div class="error">${escapeHtml(error.message)}</div>`;
   showToast(error.message);
 }

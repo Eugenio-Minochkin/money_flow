@@ -223,6 +223,30 @@ export function calculateBudgetSnapshot({
   };
 }
 
+// Today's opening limit stays fixed. A hypothetical purchase only changes the
+// amount available for the full days after today, with upcoming bills protected.
+export function previewPurchase(snapshot, amount) {
+  const cents = value => Math.round(value * 100);
+  const days = snapshot?.daysLeftInMonth;
+  const available = snapshot?.freeRemaining;
+  const reserve = snapshot?.reserve?.amount ?? 0;
+  if (!Number.isInteger(days) || days < 1 || days > 31 || !Number.isFinite(available)
+    || !Number.isFinite(reserve) || reserve < 0 || !Number.isFinite(amount) || amount <= 0
+    || cents(amount) / 100 !== amount || !Number.isSafeInteger(cents(amount))) return null;
+  const balance = cents(available) - cents(amount);
+  const free = Math.max(0, balance);
+  const reservedBefore = Math.max(0, cents(reserve) + Math.min(0, cents(available)));
+  const reservedAfter = Math.max(0, cents(reserve) + Math.min(0, balance));
+  const unit = ZERO_DECIMAL_DISPLAY_CURRENCIES.includes(snapshot.baseCurrency) ? 100 : 1;
+  return {
+    free: free / 100,
+    reserveLeft: reservedAfter / 100,
+    reserveUsed: (reservedBefore - reservedAfter) / 100,
+    shortfall: Math.max(0, -balance - cents(reserve)) / 100,
+    perDay: days === 1 ? null : Math.floor(free / ((days - 1) * unit)) * unit / 100
+  };
+}
+
 function displayFromBase(value, baseTotal, displayTotal) {
   if (!baseTotal) return 0;
   return value * (displayTotal / baseTotal);

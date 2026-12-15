@@ -400,6 +400,147 @@ test("quick review offers the same explicit currency choice", async t => {
   assert.equal((await patch).postDataJSON().items[0].currency, "ARS");
 });
 
+test("Dashboard and History distinguish draft and item counts without inventing exchange rates", async t => {
+  const mixed = { ...draft, id: 8, created_at: spentAt, items: [
+    { amount: 10, currency: "USD", description: "Lunch" },
+    { amount: 200, currency: "THB", description: "Taxi" }
+  ] };
+  const safe = { ...draft, id: 9, created_at: spentAt, items: [{ amount: 7, currency: "USD", description: "Tea" }] };
+  const page = await openApp(t, { api: async (path, route) => {
+    if (path !== "/api/drafts/recovery-preview") return false;
+    await route.fulfill({ json: {
+      drafts: [{ ...draft, created_at: spentAt }, mixed, safe], totalUnresolved: 3, itemCount: 4, safeCount: 1, safeDraftIds: [9],
+      reviewCount: 2, reviewDraftIds: [7, 8], requiresInputDraftIds: [7], requiresInputItemCount: 1, acceptItemCount: 3
+    } });
+    return true;
+  } });
+  const summary = page.locator("#dashboardInboxBlock summary");
+  await summary.waitFor();
+  assert.match(await summary.innerText(), /4 expenses in 3 drafts/);
+  assert.equal(await page.locator("#dashboardInboxDrafts").isVisible(), false);
+  assert.equal(await page.locator("#saveSafeDraftsButton").isVisible(), true);
+  await summary.click();
+  const preview = await page.locator("#dashboardInboxDrafts").innerText();
+  assert.match(preview, /10,00 USD \+ 200 THB/);
+  assert.match(preview, /100 · choose currency/);
+  assert.doesNotMatch(preview, /210,00 USD|100,00 USD/);
+  await page.locator("[data-tab=history]").click();
+  await page.locator("#reviewDraftsOneByOneButton").click();
+  assert.equal(await page.locator("#inboxTitle").innerText(), "4 expenses in 3 drafts");
+  assert.match(await page.locator("#inboxDrafts").innerText(), /100 · choose currency/);
+});
+
+test("Dashboard drilldown opens top expenses and starts a fresh month for a category", async t => {
+  const monitor = { ...expense, amount_base: 18300000, category_slug: "gear" };
+  const taxi = { ...expense, id: 2, description: "Taxi", category_slug: "transport", budget_impact: "regular" };
+  const queries = [];
+  const page = await openApp(t, { query: "view=history&period=custom&fromDate=2026-10-01&toDate=2026-10-31&category=transport",
+    api: async (path, route) => {
+      if (path === "/api/dashboard") {
+        await route.fulfill({ json: { user: { base_currency: "IDR", interface_language: "ru" },
+          snapshot: { baseCurrency: "IDR", monthlyBudget: 20000000, month: 18300200 },
+          analytics: { largestWeek: taxi, largestMonth: monitor },
+          topCategories: [{ category_slug: "gear", total: 18300000 }] } });
+      } else if (path === "/api/expenses") {
+        queries.push(new URL(route.request().url()).searchParams);
+        await route.fulfill({ json: { expenses: [monitor, taxi] } });
+      } else return false;
+      return true;
+    } });
+  await page.setViewportSize({ width: 320, height: 667 });
+  await page.locator("#historyList [data-edit-expense='2']").waitFor();
+  await page.locator("#historyRefinements summary").click();
+  await page.locator("#historyImpact").selectOption("regular");
+  await page.locator("#historySearch").fill("Taxi");
+  await page.locator("[data-tab=dashboard]").click();
+  await page.locator("#activityDisclosure summary").click();
+  await page.locator("#largestExpenses [data-edit-expense='1']").click();
+  assert.equal(await page.locator("#expenseForm [name$='-budget_impact']").inputValue(), "large_oneoff");
+  await page.locator("#closeEditModalButton").click();
+  await page.locator("#categoriesDisclosure summary").click();
+  assert.ok(await page.locator("#dashboardTab").evaluate(el => el.scrollWidth === el.clientWidth));
+  await page.locator("#topCategories button").first().click();
+  await page.locator("#historyList [data-edit-expense='1']").waitFor();
+  assert.equal(await page.locator("#historyList [data-edit-expense]").count(), 1);
+  assert.equal(queries.length, 2);
+  assert.equal(queries[1].get("period"), "month");
+  assert.equal(queries[1].get("search"), "");
+  assert.equal(queries[1].has("fromDate"), false);
+});
+
+test("History remains usable when draft recovery fails and retries independently", async t => {
+  let attempts = 0;
+  let savedReads = 0;
+  const page = await openApp(t, { query: "view=history", api: async (path, route) => {
+    if (path === "/api/expenses") savedReads++;
+    if (path !== "/api/drafts/recovery-preview") return false;
+    await route.fulfill(++attempts === 1 ? { status: 500, json: { error: "failed" } } : { json: { drafts: [] } });
+    return true;
+  } });
+  await page.locator("#historyList [data-edit-expense]").waitFor();
+  assert.match(await page.locator("#historyPeriodSummary").innerText(), /200,00 USD/);
+  await page.locator("#retryHistoryInbox").click();
+  await page.locator("#historyInboxError").waitFor({ state: "hidden" });
+  assert.equal(savedReads, 1);
+  assert.equal(attempts, 2);
+});
+
+test("History filters, drilldown and editing keep a report range and work on a narrow screen", async t => {
+  const expenses = [
+    { ...expense, amount_base: 18300000, amount_original: 18300000, currency_original: "IDR", category_slug: "gear", tags: ["work"] },
+    { ...expense, id: 2, description: "Shoes", amount_base: 30, category_slug: "gear", budget_impact: "regular" },
+    { ...expense, id: 3, description: "Lunch", amount_base: 10, category_slug: "food_cafe" },
+    ...["home", "health", "transport", "subscriptions", "other"].map((category_slug, i) => (
+      { ...expense, id: 4 + i, amount_base: 6 - i, category_slug }
+    ))
+  ];
+  for (const period of ["custom", "month"]) {
+    const query = "view=history&period=" + period + "&monthKey=2026-10&fromDate=2026-10-01&toDate=2026-10-31&category=gear";
+    const queries = [];
+    const page = await openApp(t, { query, api: async (path, route) => {
+      if (path === "/api/dashboard") {
+        await route.fulfill({ json: { user: { base_currency: "IDR", interface_language: "ru" },
+          snapshot: { baseCurrency: "IDR", monthlyBudget: 20000000, month: 18300040 } } });
+      } else if (path === "/api/expenses") {
+        queries.push(new URL(route.request().url()).searchParams);
+        await route.fulfill({ json: { expenses } });
+      } else return false;
+      return true;
+    } });
+    await page.setViewportSize({ width: 320, height: 667 });
+    const rows = page.locator("#historyList [data-edit-expense]");
+    await rows.first().waitFor();
+    assert.equal(await rows.count(), 2);
+    assert.equal(queries[0].get("fromDate"), "2026-10-01");
+    assert.equal(queries[0].get("toDate"), "2026-10-31");
+    await page.locator("#historyRefinements summary").click();
+    await page.locator("#historyCurrency").selectOption("IDR");
+    await page.locator("#historyTag").selectOption("work");
+    await page.locator("#historyImpact").selectOption("large_oneoff");
+    assert.equal(await rows.count(), 1);
+    await page.locator("#resetHistoryFilters").click();
+    assert.equal(await rows.count(), expenses.length);
+    await page.locator("#historyAnalytics summary").click();
+    assert.equal(await page.locator("#historyTab").evaluate(el => el.scrollWidth === el.clientWidth), true);
+    assert.equal(await page.locator("#historyCategoryRanking").evaluate(el =>
+      el.getBoundingClientRect().top > document.querySelector("#historyCategoryDonut").getBoundingClientRect().bottom), true);
+    assert.equal(await page.locator("#historyDonutTotal").evaluate(el => el.scrollWidth <= el.clientWidth), true);
+    assert.match(await page.locator("[data-history-category=other]").innerText(), /<0,1%/);
+    await page.locator("[data-history-category=remainder]").click();
+    assert.equal(await page.locator("[data-history-category=subscriptions]").isVisible(), true);
+    await page.locator("#historyTopExpenses [data-edit-expense='1']").click();
+    await page.locator("#closeEditModalButton").click();
+    await page.locator("[data-history-category=food_cafe]").click();
+    assert.equal(await rows.count(), 1);
+    assert.match(await rows.first().innerText(), /Lunch/);
+    assert.equal(queries.length, 1);
+    await page.locator("[data-history-period=previous_month]").click();
+    await page.waitForFunction(() => document.querySelector("#historyTab").dataset.historyLoadState === "loaded");
+    assert.equal(queries.at(-1).get("period"), "previous_month");
+    assert.equal(queries.at(-1).has("fromDate"), false);
+  }
+});
+
 test("Inbox category edits retain the pending currency choice, and Confirm opens its editor", async t => {
   const inboxDraft = { ...draft, created_at: spentAt };
   const page = await openApp(t, { api: async (path, route) => {
@@ -408,6 +549,7 @@ test("Inbox category edits retain the pending currency choice, and Confirm opens
     return true;
   } });
   const row = page.locator("#dashboardInboxDrafts [data-draft-row]");
+  await page.locator("#dashboardInboxBlock summary").click();
   const patch = page.waitForRequest(request => request.method() === "PATCH");
   await row.locator("[data-inbox-category=transport]").click();
   const body = (await patch).postDataJSON();
@@ -445,6 +587,27 @@ test("reopening Quick Capture after a lost response replays one operation; a new
   await submit.click();
   await page.locator("#quickEntrySheet").waitFor({ state: "hidden" });
   assert.notEqual(keys[2], keys[1]);
+});
+
+test("daily UX repeating an expense opens an editable draft without changing the original", async t => {
+  const writes = [];
+  const page = await openApp(t, { query: "view=history", api: async (path, route) => {
+    if (path !== "/api/quick-entry") return false;
+    writes.push(route.request().postDataJSON());
+    await route.fulfill({ json: { draft: { id: 8, status: "inbox", version: 1, items: [{
+      amount: 200, currency: "USD", description: "Monitor", category_slug: "electronics",
+      budget_impact: "large_oneoff", spent_at: "2026-11-01T03:30:00Z", tags: []
+    }] } } });
+    return true;
+  } });
+  await page.locator("#historyList [data-edit-expense]").click();
+  await page.locator("#repeatExpense").click();
+  assert.equal(await page.locator("[name=draft-0-description]").inputValue(), "Monitor");
+  assert.match(await page.locator("[name=draft-0-spent_at]").inputValue(), /^2026-11-01/);
+  assert.equal(String(writes[0].repeatExpenseId), "1");
+  assert.equal(writes.length, 1);
+  await page.locator("#closeDraftButton").click();
+  assert.ok(await page.locator("#historyTab").isVisible());
 });
 
 test("history description edits preserve impact and the exact instant with a different device timezone", async t => {
@@ -504,4 +667,148 @@ test("dashboard uses the profile day for one-off payments while the device is st
   } });
   await page.locator("#safeToSpend").waitFor();
   assert.equal(await page.locator("#plannedNotice [data-occurrence-date='2026-11-01']").count(), 1);
+});
+
+test("daily UX presents the next unpaid date first and folds a long paid list", async t => {
+  const page = await openApp(t, { query: "view=plan", api: async (path, route) => {
+    if (path !== "/api/dashboard") return false;
+    const plannedExpenses = [21, 3, 2, 4, 5].map(day => ({
+      id: day, amount: 200, currency: "THB", recurrence: "monthly", due_day: day,
+      description: "Payment " + day, category_slug: "home",
+      paid_occurrence_dates: day >= 3 && day <= 5 ? ["2026-11-0" + day] : []
+    }));
+    await route.fulfill({ json: { plannedExpenses, user: { base_currency: "THB", interface_language: "ru" },
+      snapshot: { display: {} } } });
+    return true;
+  } });
+  await page.locator('[data-tab="plan"]').click();
+  assert.match(await page.locator("#plannedExpenses .planned-expense-card").first().innerText(), /Payment 2\b[\s\S]*завтра/i);
+  assert.equal(await page.locator("#plannedExpenses [data-edit-planned='3']").isVisible(), false);
+  await page.locator("#plannedExpenses .paid-plans > summary").click();
+  assert.equal(await page.locator("#plannedExpenses [data-edit-planned='3']").isVisible(), true);
+  await page.locator("#togglePlannedForm").click();
+  assert.equal(await page.locator("[name=planned-category_slug]").inputValue(), "");
+});
+
+test("daily UX saves the local reminder hour and opt-in for the preceding day", async t => {
+  const patches = [];
+  const page = await openApp(t, { query: "view=settings", api: async (path, route) => {
+    if (path !== "/api/settings") return false;
+    const settings = route.request().postDataJSON().settings;
+    patches.push(settings);
+    await route.fulfill({ json: { user: { base_currency: "USD", display_currency: "USD",
+      daily_reminder_hour: settings.dailyReminderHour, planned_reminder_ahead: settings.plannedReminderAhead } } });
+    return true;
+  } });
+  assert.equal(await page.locator("#dailyReminderHour").inputValue(), "22");
+  assert.equal(await page.locator("#plannedReminderAhead").isChecked(), false);
+  await page.locator("#dailyReminderInput").uncheck();
+  assert.ok(await page.locator("#dailyReminderHour").isDisabled());
+  await page.locator("#dailyReminderInput").check();
+  await page.locator("#dailyReminderHour").selectOption("19");
+  const saved = page.waitForRequest(r => r.url().endsWith("/api/settings") && r.postDataJSON().settings.plannedReminderAhead);
+  await page.locator("#plannedReminderAhead").check();
+  await saved;
+  assert.equal(patches.at(-1).dailyReminderHour, 19);
+});
+
+test("daily UX keeps a purchase preview local and exposes forecast reserve risk", async t => {
+  const mutations = [];
+  const page = await openApp(t, { api: async (path, route) => {
+    if (path === "/api/dashboard") {
+      await route.fulfill({ json: {
+        user: { base_currency: "THB", interface_language: "ru", timezone: "Asia/Bangkok" },
+        snapshot: { baseCurrency: "THB", daysLeftInMonth: 17, freeRemaining: 16200, monthlyBudget: 42000,
+          forecastMonthTotal: 41680, dayRemaining: 624, display: { currency: "THB", dayRemaining: 624 },
+          reserve: { amount: 3000, forecast: { savedAmount: 320, eatenAmount: 2680 } } }
+      } });
+      return true;
+    }
+    if (route.request().method() !== "GET" && path !== "/api/startup-timing") mutations.push(path);
+    return false;
+  } });
+  assert.equal(await page.locator("#safeToSpendDisplay").textContent(), "");
+  assert.match(await page.locator("#forecastSummaryStatus").innerText(), /320.*3\s000/);
+  assert.equal(await page.locator("#monthlyForecast").getAttribute("data-state"), "warn");
+  await page.locator("#previewPurchase").click();
+  await page.locator("#purchasePrice").fill("16500");
+  assert.match(await page.locator("#purchaseResult").innerText(), /300 THB/);
+  await page.locator("#purchasePrice").fill("3000");
+  assert.match(await page.locator("#purchaseResult").innerText(), /825 THB/);
+  assert.match(await page.locator("#purchaseResult").innerText(), /16\s200 THB/);
+  await page.locator("#closeEditModalButton").click();
+  assert.deepEqual(mutations, []);
+  await page.locator("#togglePrivacy").click();
+  assert.equal(await page.locator("#safeToSpend").evaluate(el => getComputedStyle(el).visibility), "hidden");
+  await page.locator("#togglePrivacy").click();
+  assert.equal(await page.locator("#safeToSpend").isVisible(), true);
+});
+
+test("daily UX protects base currency from accidental changes and unrelated autosaves", async t => {
+  const patches = [];
+  const page = await openApp(t, { query: "view=settings", api: async (path, route) => {
+    if (path !== "/api/settings") return false;
+    patches.push(route.request().postDataJSON().settings);
+    await route.fulfill({ status: 409, json: { error: "base_currency_has_history" } });
+    return true;
+  } });
+  await page.locator("#baseCurrencyPicker summary").click();
+  await page.locator("#baseCurrencyInput").selectOption("THB");
+  assert.equal(await page.locator("#baseCurrencyInput").inputValue(), "USD");
+  assert.equal(patches.length, 0);
+  page.once("dialog", d => d.accept());
+  await page.locator("#baseCurrencyInput").selectOption("THB");
+  await page.locator("#toast").waitFor();
+  assert.equal(await page.locator("#baseCurrencyInput").inputValue(), "USD");
+  assert.match(await page.locator("#toast").innerText(), /history/i);
+});
+
+test("daily UX keeps long quick reviews inside the safe area and lets users close entry", async t => {
+  const page = await openApp(t, { api: async (path, route) => {
+    if (path !== "/api/quick-entry") return false;
+    await route.fulfill({ json: { draft: { ...draft, items: Array(3).fill(draft.items[0]) } } });
+    return true;
+  } });
+  await useTelegramInsets(page);
+  await page.setViewportSize({ width: 375, height: 667 });
+  await page.locator("#openQuickEntryButton").click();
+  await page.locator("#closeQuickEntry").click();
+  assert.equal(await page.locator("#quickEntrySheet").isVisible(), false);
+  await page.locator("#openQuickEntryButton").click();
+  await page.locator("#quickEntryText").fill("coffee 100 pesos, tea 100 pesos, bus 100 pesos");
+  await page.locator("#quickEntrySubmit").click();
+  await page.locator("#quickCaptureReviewSubmit").waitFor();
+  const sheet = page.locator("#quickEntrySheet");
+  assert.ok((await sheet.boundingBox()).y >= 99);
+  assert.ok(await sheet.evaluate(el => el.scrollHeight > el.clientHeight && getComputedStyle(el).overflowY === "auto"));
+  await page.locator("#quickCaptureReviewSubmit").scrollIntoViewIfNeeded();
+  const submit = await page.locator("#quickCaptureReviewSubmit").boundingBox();
+  assert.ok(submit.y + submit.height <= 667 - 34);
+});
+
+test("daily UX distinguishes a saved payment from a failed follow-up read", async t => {
+  let paid = 0;
+  const page = await openApp(t, { api: async (path, route) => {
+    if (path === "/api/dashboard") {
+      await route.fulfill(paid ? { status: 500, json: { error: "internal_error" } } : { json: {
+        user: { base_currency: "USD", timezone: "Asia/Bangkok", interface_language: "en" },
+        snapshot: { month: 0, display: {} }, plannedExpenses: [{ id: 9, amount: 20, currency: "USD",
+          description: "Rent", recurrence: "one_off", due_date: "2026-11-01", category_slug: "home" }]
+      } });
+    } else if (path.endsWith("/9/pay")) {
+      paid++;
+      await route.fulfill({ status: 201, json: { ok: true } });
+    } else return false;
+    return true;
+  } });
+  const pay = page.locator("#plannedNotice [data-pay-planned='9']");
+  await pay.click();
+  await page.locator("#toast").waitFor();
+  assert.match(await page.locator("#toast").innerText(), /payment recorded.*refresh/i);
+  assert.equal(await pay.isDisabled(), true);
+  assert.equal(paid, 1);
+  await page.locator('[data-tab="plan"]').click();
+  assert.equal(await page.locator("#plannedExpenses [data-pay-planned='9']").isDisabled(), true);
+  await page.locator("#togglePlannedForm").click();
+  assert.equal(await page.locator("[name=planned-category_slug]").inputValue(), "");
 });

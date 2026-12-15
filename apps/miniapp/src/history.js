@@ -17,6 +17,15 @@ export function periodTotal(expenses) {
   return expenses.reduce((sum, expense) => sum + Number(expense.amount_base ?? 0), 0);
 }
 
+export function filterHistoryExpenses(expenses, { category, currency, tag, impact }) {
+  return expenses.filter(expense =>
+    (!category || (expense.category_slug || "other") === category)
+    && (!currency || expense.currency_original === currency)
+    && (!tag || expense.tags?.includes(tag))
+    && (!impact || (expense.budget_impact ?? "regular") === impact)
+  );
+}
+
 export function buildHistoryAnalytics(expenses, categoryLimit = 5) {
   if (!expenses.length) return { total: 0, count: 0, categories: [], topExpenses: [] };
   const total = periodTotal(expenses);
@@ -25,14 +34,16 @@ export function buildHistoryAnalytics(expenses, categoryLimit = 5) {
     const slug = expense.category_slug || "other";
     categoryTotals.set(slug, (categoryTotals.get(slug) ?? 0) + Number(expense.amount_base ?? 0));
   }
-  const storedOther = categoryTotals.get("other") ?? 0;
   const sorted = [...categoryTotals.entries()]
-    .filter(([category_slug]) => category_slug !== "other")
     .map(([category_slug, amount]) => ({ category_slug, amount }))
     .sort((left, right) => right.amount - left.amount);
-  const categories = sorted.slice(0, categoryLimit);
-  const remainder = storedOther + sorted.slice(categoryLimit).reduce((sum, item) => sum + item.amount, 0);
-  if (remainder > 0) categories.push({ category_slug: "other", amount: remainder });
+  const categories = sorted.filter((item, index) => index < categoryLimit || item.category_slug === "other");
+  const remainder = sorted.slice(categoryLimit).filter(item => item.category_slug !== "other");
+  if (remainder.length) categories.push({
+    category_slug: "remainder",
+    amount: remainder.reduce((sum, item) => sum + item.amount, 0),
+    slugs: remainder.map(item => item.category_slug)
+  });
   for (const item of categories) {
     item.share = total > 0 ? Math.round((item.amount / total) * 10_000) / 100 : 0;
   }

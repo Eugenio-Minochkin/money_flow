@@ -7,6 +7,7 @@ import {
   canNavigateToMonth,
   createCalendarDraft,
   expenseCountLabel,
+  filterHistoryExpenses,
   formatCustomRangeLabel,
   groupByDay,
   historyFilterFromLaunchParams,
@@ -38,7 +39,7 @@ test("history analytics combines categories after the largest five and sorts top
     ["health", 20],
     ["home", 10],
     ["travel", 8],
-    ["other", 12]
+    ["remainder", 12]
   ]);
   assert.deepEqual(analytics.topExpenses.map((item) => item.description), ["Coffee", "Taxi", "Doctor"]);
   assert.equal(analytics.categories[0].share, 33.33);
@@ -48,7 +49,7 @@ test("history analytics returns a stable empty model", () => {
   assert.deepEqual(buildHistoryAnalytics([]), { total: 0, count: 0, categories: [], topExpenses: [] });
 });
 
-test("history analytics keeps one Other slice when stored Other and small categories coexist", () => {
+test("history analytics keeps actual Other separate from grouped categories", () => {
   const analytics = buildHistoryAnalytics([
     { category_slug: "food_cafe", amount_base: 50 },
     { category_slug: "transport", amount_base: 30 },
@@ -58,9 +59,20 @@ test("history analytics keeps one Other slice when stored Other and small catego
 
   assert.deepEqual(analytics.categories.map(({ category_slug, amount }) => [category_slug, amount]), [
     ["food_cafe", 50],
-    ["transport", 30],
-    ["other", 45]
+    ["other", 40],
+    ["remainder", 35]
   ]);
+  assert.deepEqual(analytics.categories.at(-1).slugs, ["transport", "education"]);
+});
+
+test("history filters combine exact local category, original currency, tag and spending kind", () => {
+  const row = { category_slug: "home", currency_original: "USD", tags: ["flat"], budget_impact: "planned" };
+  const entries = [row, { ...row, currency_original: "THB" }, { ...row, tags: ["flatmate"] },
+    { ...row, budget_impact: "regular" }, { ...row, category_slug: "other" }];
+  assert.deepEqual(filterHistoryExpenses(entries, { category: "home", currency: "USD", tag: "flat", impact: "planned" }), [row]);
+  assert.deepEqual(filterHistoryExpenses(entries, { category: "other" }), entries.slice(-1));
+  assert.deepEqual(filterHistoryExpenses(entries, {}), entries);
+  assert.equal(filterHistoryExpenses([{ tags: [] }], { impact: "regular" }).length, 1);
 });
 
 test("history summary uses filtered wording only when a search query is active", () => {

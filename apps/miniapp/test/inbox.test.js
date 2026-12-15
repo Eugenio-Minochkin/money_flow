@@ -5,7 +5,7 @@ import {
   inboxCountLabel,
   inboxDraftDescription,
   inboxSummaryPreview,
-  inboxDraftTotal,
+  inboxDraftAmounts,
   reviewAcceptanceConfirmMessage,
   reviewAcceptanceErrorMessage,
   reviewAcceptancePrimaryAction,
@@ -15,19 +15,22 @@ import {
   smartSaveRecoveryPrimaryAction,
   smartSaveRecoveryReviewAction,
   smartSaveRecoverySummary,
-  smartSaveRecoveryTitle,
   shouldShowInboxOnDashboard,
   updateFirstInboxItemCategory
 } from "../src/inbox.js";
 
 test("formats item-aware explicit acceptance backlog copy", () => {
-  const preview = { itemCount: 5, acceptItemCount: 3, requiresInputItemCount: 2 };
+  const preview = { itemCount: 5, draftCount: 4, acceptItemCount: 3, requiresInputItemCount: 2 };
 
-  assert.equal(reviewAcceptanceTitle(preview, "ru"), "Нужно разобрать 5 трат");
+  assert.equal(reviewAcceptanceTitle(preview, "ru"), "5 трат в 4 черновиках");
   assert.equal(reviewAcceptanceSummary(preview, "ru"), "3 можно сохранить как есть · 2 требуют исправления");
   assert.equal(reviewAcceptancePrimaryAction(preview.acceptItemCount, "ru"), "Сохранить 3 как есть");
   assert.equal(reviewAcceptanceReviewAction(preview, "ru"), "Разобрать 2");
-  assert.equal(reviewAcceptanceTitle({ itemCount: 1 }, "en"), "Review 1 expense");
+  assert.equal(reviewAcceptanceTitle({ itemCount: 1, draftCount: 1 }, "en"), "1 expense in 1 draft");
+  assert.equal(reviewAcceptanceTitle({ itemCount: 3, draftCount: 2 }, "ru"), "3 траты в 2 черновиках");
+  assert.equal(reviewAcceptanceTitle({ itemCount: 21, draftCount: 11 }, "ru"), "21 трата в 11 черновиках");
+  assert.equal(reviewAcceptanceTitle({ drafts: [{ items: [{}] }] }, "ru"), "1 трата в 1 черновике");
+  assert.equal(reviewAcceptanceSummary({ requiresInputItemCount: 1 }, "ru"), "1 требует исправления");
   assert.equal(reviewAcceptanceSummary({ acceptItemCount: 1, requiresInputItemCount: 0 }, "en"), "1 can be saved as is");
 });
 
@@ -43,27 +46,35 @@ test("explicit acceptance confirmation and errors are actionable in RU and EN", 
 });
 
 test("formats Smart Save recovery counts and actions", () => {
-  const preview = { totalUnresolved: 18, safeCount: 14, reviewCount: 4 };
+  const preview = { totalUnresolved: 18, safeCount: 14, reviewCount: 4, itemCount: 20 };
 
-  assert.equal(smartSaveRecoveryTitle(preview.totalUnresolved, "ru"), "Нужно разобрать 18 расходов");
-  assert.equal(smartSaveRecoverySummary(preview, "ru"), "14 можно сохранить сразу · 4 нужно уточнить");
-  assert.equal(smartSaveRecoveryPrimaryAction(preview.safeCount, "ru"), "Сохранить 14 понятных");
+  assert.equal(smartSaveRecoverySummary(preview, "ru"), "14 можно сохранить сразу · 6 на проверку");
+  assert.equal(smartSaveRecoveryPrimaryAction(preview.safeCount, "ru"), "Сохранить 14");
   assert.equal(smartSaveRecoveryReviewAction(preview.reviewCount, "ru"), "Разобрать 4");
-  assert.equal(smartSaveRecoveryTitle(1, "en"), "Review 1 expense");
-  assert.equal(smartSaveRecoverySummary({ safeCount: 1, reviewCount: 2 }, "en"), "1 can be saved now · 2 need review");
+  assert.equal(smartSaveRecoverySummary({ safeCount: 1, itemCount: 3 }, "en"), "1 can be saved now · 2 to review");
+  assert.equal(smartSaveRecoverySummary({ safeCount: 0, itemCount: 3 }, "ru"), "3 на проверку");
+  assert.equal(smartSaveRecoverySummary({ itemCount: 3, drafts: [{ items: [
+    { description: "Кофе", review_reason: "currency_ambiguous", currency: null }
+  ] }] }, "ru"), "Выбери валюту · Кофе");
+  assert.equal(smartSaveRecoverySummary({ safeCount: 2, itemCount: 2 }, "ru"), "2 можно сохранить сразу");
 });
 
-test("formats inbox draft description and total", () => {
+test("shows the original currencies and unresolved values without guessing a budget-currency total", () => {
   const draft = {
     source_text: "кофе и такси",
     items: [
-      { amount: 70, description: "кофе" },
-      { amount: 120, description: "такси" }
+      { amount: 10, currency: "USD", description: "кофе" },
+      { amount: 200, currency: "THB", description: "такси" }
     ]
   };
 
   assert.equal(inboxDraftDescription(draft), "кофе, такси");
-  assert.equal(inboxDraftTotal(draft), 190);
+  assert.equal(inboxDraftAmounts(draft, "ru"), "10,00 USD + 200 THB");
+  const unresolved = { items: [{ amount: 100, currency: null, description: "кофе", review_reason: "currency_ambiguous" }] };
+  assert.equal(inboxDraftAmounts(unresolved, "ru"), "100 · уточни валюту");
+  assert.equal(inboxSummaryPreview([unresolved], "ru"), "кофе · 100 · уточни валюту");
+  assert.equal(inboxDraftAmounts({ items: [{ amount: 70, currency: "THB" }, { amount: 120, currency: "thb" }] }, "en"), "190 THB");
+  assert.equal(inboxDraftAmounts({ items: [{ amount: null, currency: "THB" }] }, "en"), "Check amount");
 });
 
 test("updates first inbox item category and marks it reviewed", () => {

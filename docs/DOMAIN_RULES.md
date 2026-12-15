@@ -4,6 +4,9 @@ This file records stable product and business rules. Read it before changing bud
 
 ## Quick Capture
 
+- A recognized hypothetical purchase, including `/whatif`, bypasses expense parsing. Estimate only one positive price in the budget currency. Subtract it from free money after outstanding payments and reserve. Show any incremental use of reserve separately from a shortfall. Divide positive free money by the remaining days after today, rounding down to display precision. Omit the pace on the final day. Assume no more spending today.
+- Repeat loads a saved non-planned expense for the authenticated owner and creates one review draft per Quick Capture request. Keep its original currency, amount, category, tags and budget impact, and set a new timestamp. Recalculate conversions on confirmation. Never save the copy automatically.
+
 - Inside the existing enabled local-first cohort, category-only uncertainty returns immediate review without paid category guessing. A single unknown description may use three distinct human-confirmed single-item drafts of the same internal user, joined to their current expenses. Exact normalized description equality and unanimous current categories are required; a conflict, changed evidence, insufficient history, timeout, or more than 100 matches disables the hint. Automatic parser saves never count as human confirmation. Hints retain parser provenance and change no amount, currency, date, or budget impact; `other` remains review-only.
 
 - A Mini App Quick Capture submission is durably identified by `user_id + clientRequestId`; a retry must return its original draft or saved expense and must never create a second financial operation.
@@ -15,6 +18,7 @@ This file records stable product and business rules. Read it before changing bud
 - Russian country-qualified rupees resolve to INR for India and IDR for Indonesia, including dictated forms such as “индийских рупии”. A validated single local expense with explicit INR or IDR retains its amount and currency on model fallback. Bare “рупия”, “рупии” and “рупий” still require a choice even if the base currency is INR or IDR. A failed provider lookup must allow a later same-date retry.
 - Travel mode is personal. A supported `users.travel_currency` supplies the default for new ordinary expenses in Telegram text and voice, Mini App Quick Capture and iOS Shortcuts. Null restores the base currency default. An explicit currency wins and ambiguous currency families still require review. Existing drafts and saved expenses keep their original currencies. Mode changes leave budgets, plans, reserves, display preferences, timezone and daily limits untouched.
 - During travel, the secondary monthly amount on the dashboard, text receipt and `/month` covers the entire month, including pre-trip spending. Show it only for a different display currency with a finite estimate supported by stored conversions or the existing THB-base fallback. All budget comparisons remain in the base currency.
+- A trip starts on enabling travel mode and ends on disabling it. Switching travel currencies keeps the same period. Summarize saved expenses by their timestamps within that period in the budget currency, counting partial local days. Only compare against the prior seven days if every day has activity or an explicit no-spend mark and no other trip overlaps. Missing start times and mixed budget currencies must not produce invented totals. Telegram delivery after commit is best effort.
 - Exchange conversion may use provider or cached historical rates. The legacy manual fallback covers only THB, USD, RUB, IDR, EUR, BYN, and GEL; a missing rate for any other supported currency is unavailable, never fabricated.
 - Explicit human confirmation is narrower than a validation bypass: it may accept current valid category slugs and clear `needs_review` inside the same locked save transaction, but invalid/missing categories, invalid financial data, future dates, non-expense operations, and closed months remain blocked.
 - Telegram text and voice captures are durably identified by the owned `user_id + chat_id + message_id`; webhook retries reuse the original draft and cannot create a second expense. Accepted capture ownership is recorded before background processing; restart-resumable payloads remain until the ordered terminal delivery attempt finishes and are never emitted in diagnostics. A non-null payload is the unfinished-delivery marker even after draft creation or failure; recovery claims only the oldest unfinished capture per user. Delivery finalization clears it with the current claim version and live lease after a bounded terminal attempt. A final Telegram delivery failure releases the turn rather than blocking the queue forever; delivery success remains a separate diagnostic outcome. A crash after Telegram accepts a reply but before finalization can repeat the reply, never the expense.
@@ -71,9 +75,10 @@ This file records stable product and business rules. Read it before changing bud
 - Weekly planned payments must not be counted more than once for the same target week.
 - One-off planned payments must not repeat in the next month.
 - The source of truth for whether a planned occurrence is paid is `planned_expense_payments` (matching the planned expense and occurrence), not the local date of the linked expense. A payment row counts as paid as long as its linked expense exists and belongs to the same user; `expenses.spent_at` is history placement and must not make an otherwise valid payment appear unpaid or allow a duplicate Pay.
-- Undoing a planned payment is a dedicated exact-occurrence action. It deletes only the selected `planned_expense_payments` row and its linked same-user expense in one transaction; it never uses ordinary History deletion, changes the plan, or removes neighbouring payments.
+- Telegram can offer to link a single saved regular expense to one active unpaid occurrence in the current profile month. Require a matching local date, normalized name, original amount and currency. On explicit confirmation recheck owner, revision, schedule, closed month and uniqueness inside the transaction. Change the existing expense to planned without creating another. Block ordinary edits, deletion and schedule changes that would orphan the link.
+- Undo removes the exact payment row in a transaction. For ordinary Pay it deletes the same-user expense created by Pay. For `linked_existing` it restores the original expense to regular and preserves its ID and spending time.
 - Undo treats a missing link on an owned plan as idempotent `already_unpaid`; a malformed calendar key, foreign/missing plan, inconsistent link, and closed expense month fail without deleting data. It may undo a valid payment on an archived plan, although the Mini App only offers controls for active current-month plans.
-- Planned payment undo must not invalidate, replace, or recalculate an existing current-local-day opening snapshot or its `dayPlanLimit`. Actual totals and future opening snapshots use the resulting factual state.
+- Ordinary Pay, Undo and linking today's regular spending keep the current opening snapshot. Linking or unlinking a previous day's regular expense in the current month changes the opening balance, so invalidate today's snapshot within that transaction. Never rewrite prior snapshots.
 - A committed recreate remains successful if best-effort analytics fail. In the Mini App, HTTP `201` is the mutation boundary: dashboard or archive refresh failures show a synchronization warning and must not reopen the form or retry the POST.
 
 ## Timezone
@@ -93,7 +98,7 @@ This file records stable product and business rules. Read it before changing bud
 - The global kill switch defaults off.
 - Rollout is controlled by a stable deterministic user cohort percentage.
 - A user can disable evening reminders with `daily_entry_reminder_enabled = false`.
-- A reminder can send only after 22:00 in the user's local timezone.
+- The earliest local hour for the empty-day reminder is configurable from 18 through 23, default 22. The delivery cap and rollout still apply.
 - Do not send when the local day already has confirmed financial activity or a no-spending mark.
 - Enforce both one delivery per `user_id + local_date + reminder_type` and a 48-hour frequency cap.
 - Telegram blocked/forbidden errors must be logged and should mark the user as bot-blocked.
@@ -101,6 +106,7 @@ This file records stable product and business rules. Read it before changing bud
 ## Planned Payment Telegram Reminder
 
 - At or after the configured local hour, one actionable Telegram card may be sent for an exact unpaid occurrence due on the user's local date.
+- An optional notice the evening before is off by default. It has no payment actions and its independent delivery marker cannot consume the due-day reminder or a snooze. An earlier empty-day reminder cannot suppress a payment notice.
 - Delivery, snooze, and Telegram message references are durable per planned expense plus occurrence date. An ignored occurrence is not repeated automatically; snooze changes only the next notification date.
 - Pay and disable callbacks recheck ownership and current DB state and reuse the canonical planned-payment lifecycle methods. Paying creates the same linked planned expense used by Mini App.
 - A successful planned reminder suppresses the empty-day reminder for that user and local date.
@@ -153,6 +159,8 @@ This file records stable product and business rules. Read it before changing bud
 - Unpaid planned payments in the weekly report surface only as actionable "needs attention" items (with the specific due date). A payment that remains unmarked into the following week gets stronger wording; redundant "paid/not marked" totals are not repeated.
 
 ## Currencies And Rounding
+
+- Reject a settings change of budget currency once any expense, non-zero opening balance, plan, top-up, month override or reserve instance exists. Changing only the display or travel currency stays available. Cross-month currency changes and conversions are separate work in #259.
 
 - `THB`, `RUB`, `IDR`, and `BYN` should be displayed as whole units.
 - `USD`, `EUR`, and `GEL` should preserve cents.

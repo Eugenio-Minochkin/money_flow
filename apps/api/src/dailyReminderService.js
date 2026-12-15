@@ -26,6 +26,7 @@ export function createDailyReminderService({
   };
 
   async function evaluateAndSend(user, current) {
+    if (user.daily_entry_reminder_enabled === false) return "skipped";
     if (current.getTime() - new Date(user.created_at).getTime() < 24 * 60 * 60_000) return "skipped";
 
     const normalized = normalizeTimeZone(user.timezone);
@@ -33,7 +34,7 @@ export function createDailyReminderService({
     if (normalized.fallback) {
       await repository.recordAppEvent(user.id, normalized.reason, { timezoneUsed: timeZone, rawTimezone: user.timezone ?? null });
     }
-    if (localHour(current, timeZone) < 22) return "skipped";
+    if (localHour(current, timeZone) < (user.daily_reminder_hour ?? 22)) return "skipped";
 
     const localDate = localDateKey(current, timeZone);
     const bounds = localPeriodBounds(current, "today", timeZone);

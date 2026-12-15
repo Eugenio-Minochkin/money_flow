@@ -11,6 +11,22 @@ import {
   formatTotals,
   formatWeeklyReport
 } from "../src/telegramFormat.js";
+test("today distinguishes the remaining daily allowance from the monthly pace", () => {
+  const data = { today: 80, baseCurrency: "THB", safeToSpendPerDay: 99, dayRemaining: 20 };
+  assert.match(formatTotals("/today", data), /Осталось.*20 THB[\s\S]*99 THB/);
+  assert.match(formatTotals("/today", { ...data, dayOverrun: 10 }, { language: "en" }), /10 THB/);
+});
+
+test("a compact receipt keeps daily and monthly balances and retains warnings", () => {
+  const options = { compact: true, language: "ru", expenses: [{ description: "Кофе", amount: 120, currency: "THB" }] };
+  const snapshot = { baseCurrency: "THB", dayRemaining: 300, freeRemaining: 900, monthlyBudget: 1000, forecastMonthTotal: 950 };
+  const text = formatSavedSummary(120, snapshot, options);
+  assert.match(text, /Кофе.*120 THB[\s\S]+Сегодня.*300 THB[\s\S]+Месяц.*900 THB/);
+  assert.ok(text.split("\n").length <= 5);
+  assert.match(formatSavedSummary(120, { ...snapshot, forecastMonthTotal: 1200 }, options), /Прогноз/);
+  assert.match(formatSavedSummary(120, { ...snapshot, reserve: { forecast: { eatenAmount: 25, savedAmount: 75 } } }, options), /75 THB/);
+});
+
 import { categoryName } from "../../../packages/shared/src/categories.js";
 import { SUPPORTED_CURRENCY_CODES } from "../../../packages/shared/src/currencies.js";
 
@@ -512,6 +528,14 @@ test("formats reserve and available regular spending in budget command", () => {
   assert.match(text, /1,200 THB/);
   assert.match(text, /Available for regular spending/);
   assert.match(text, /26,000 THB/);
+});
+
+test("a saved reserve shows the amount actually kept and warns when the forecast uses it", () => {
+  const example = { ...snapshot(), reserve: { amount: 3000, savedAmount: 3000, eatenAmount: 0, status: "saved",
+    forecast: { status: "partially_used", savedAmount: 320, eatenAmount: 2680 } } };
+  const text = normalizeSpaces(formatTotals("/budget", example, { language: "ru" }));
+  assert.match(text, /Резерв сохранён:<\/b> 3 000 THB/);
+  assert.match(text, /резерве останется.*320 THB/i);
 });
 
 test("formats a partially used reserve close event in both languages", () => {

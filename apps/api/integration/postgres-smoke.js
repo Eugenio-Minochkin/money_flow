@@ -42,7 +42,7 @@ test.before(async () => {
   const applied = await pool.query("SELECT filename FROM schema_migrations ORDER BY filename");
   assert.deepEqual(
     applied.rows.map((row) => row.filename),
-    ["001_initial.sql", "002_draft_confirm_flow.sql", "003_budget_topups.sql", "004_report_deliveries.sql", "005_exchange_rates.sql", "006_feedback.sql", "007_account_deletion.sql", "008_product_analytics.sql", "009_telegram_expense_editor.sql", "010_telegram_editor_prompt_message.sql", "011_planned_expense_disabled_at.sql", "012_planned_expense_starts_on.sql", "013_planned_payment_reminders.sql", "014_quick_access_tokens.sql", "015_quick_capture_safety.sql", "016_quick_access_token_single_active.sql", "017_telegram_expense_capture_safety.sql", "018_display_currency_follows_base.sql", "019_paid_provider_usage.sql", "020_expense_evidence_imports.sql", "021_expense_evidence_sessions.sql", "022_telegram_capture_inbox.sql", "023_telegram_capture_terminal_failures.sql", "024_paid_provider_image_analysis.sql", "025_report_delivery_recovery.sql", "026_category_memory_lookup.sql", "027_travel_currency.sql"]
+    ["001_initial.sql", "002_draft_confirm_flow.sql", "003_budget_topups.sql", "004_report_deliveries.sql", "005_exchange_rates.sql", "006_feedback.sql", "007_account_deletion.sql", "008_product_analytics.sql", "009_telegram_expense_editor.sql", "010_telegram_editor_prompt_message.sql", "011_planned_expense_disabled_at.sql", "012_planned_expense_starts_on.sql", "013_planned_payment_reminders.sql", "014_quick_access_tokens.sql", "015_quick_capture_safety.sql", "016_quick_access_token_single_active.sql", "017_telegram_expense_capture_safety.sql", "018_display_currency_follows_base.sql", "019_paid_provider_usage.sql", "020_expense_evidence_imports.sql", "021_expense_evidence_sessions.sql", "022_telegram_capture_inbox.sql", "023_telegram_capture_terminal_failures.sql", "024_paid_provider_image_analysis.sql", "025_report_delivery_recovery.sql", "026_category_memory_lookup.sql", "027_travel_currency.sql", "028_plan_link.sql", "029_travel_periods.sql", "030_reminder_preferences.sql"]
   );
 
   const sessions = await pool.query(`
@@ -987,6 +987,9 @@ test("rejects prepared conversion amounts when the user's base currency changes"
   const retried = await delayedRepo.saveDraftAsExpense(draft.id, telegramUserId);
   assert.equal(retried.alreadySaved, false);
   assert.equal(Number(retried.expenses[0].amount_base), 10);
+  await assert.rejects(repo.updateUserSettings(telegramUserId, { baseCurrency: "THB", displayCurrency: "THB" }),
+    { code: "base_currency_has_history" });
+  assert.equal((await repo.updateUserSettings(telegramUserId, { baseCurrency: "USD", displayCurrency: "EUR" })).base_currency, "USD");
   assert.equal(retried.expenses[0].base_currency, "USD");
   assert.equal(Number((await pool.query("SELECT COUNT(*)::int AS count FROM expenses WHERE draft_id = $1", [draft.id])).rows[0].count), 1);
 });
@@ -1355,6 +1358,46 @@ test("travel mode is personal and preserves a mixed month, drafts and budget whe
     assert.equal(snapshot.display.month, 27.5);
     assert.notEqual(snapshot.display.monthEstimateAvailable, false);
   }
+});
+
+test("one trip survives currency changes, closes once and compares only fully covered non-travel days", async () => {
+  const user = await createSmokeUser(990823);
+  const other = await createSmokeUser(990824);
+  const id = user.telegram_user_id;
+  await pool.query("UPDATE users SET created_at = '2026-05-01T00:00:00Z' WHERE id = $1", [user.id]);
+  await repo.updateTravelCurrency(id, "INR");
+  const period = (await pool.query(
+    "UPDATE travel_periods SET started_at = '2026-06-24T05:00:00Z' WHERE user_id = $1 RETURNING id", [user.id]
+  )).rows[0];
+  await repo.updateTravelCurrency(id, "USD");
+  await repo.updateTravelCurrency(id, "USD");
+  const closed = await Promise.all([repo.updateTravelCurrency(id, null), repo.updateTravelCurrency(id, null)]);
+  assert.deepEqual(closed.map((row) => row.endedTripId).filter(Boolean), [period.id]);
+  assert.equal((await pool.query("SELECT * FROM travel_periods WHERE user_id = $1", [user.id])).rows.length, 1);
+  await pool.query("UPDATE travel_periods SET ended_at = '2026-06-25T05:00:00Z' WHERE id = $1", [period.id]);
+  await saveExpense(user.id, id, { spent_at: "2026-06-24T04:59:59Z", amount: 1000 });
+  await saveExpense(user.id, id, { spent_at: "2026-06-24T05:00:00Z", amount: 150 });
+  await saveExpense(user.id, id, { spent_at: "2026-06-25T04:59:59Z", amount: 250 });
+  await saveExpense(user.id, id, { spent_at: "2026-06-25T05:00:00Z", amount: 2000 });
+  await saveExpense(other.id, other.telegram_user_id, { amount: 9000 });
+  assert.equal(await repo.getTravelSummary(other.telegram_user_id, period.id), null);
+  const summary = await repo.getTravelSummary(id, period.id);
+  assert.equal(summary.total, 400);
+  assert.equal(summary.days, 2);
+  assert.equal(summary.homeDaily, null);
+
+  await saveExpense(user.id, id, { spent_at: "2026-06-23T02:00:00Z", amount: 700 });
+  await pool.query(`INSERT INTO no_spending_marks (user_id, local_date, timezone_used)
+    SELECT $1, '2026-06-17'::date + value, 'Asia/Bangkok' FROM generate_series(0, 5) AS value`, [user.id]);
+  assert.equal((await repo.getTravelSummary(id, period.id)).homeDaily, 100);
+  await pool.query(`INSERT INTO travel_periods (user_id, started_at, ended_at)
+    VALUES ($1, '2026-06-17T00:00:00Z', '2026-06-18T00:00:00Z')`, [user.id]);
+  assert.equal((await repo.getTravelSummary(id, period.id)).homeDaily, null);
+
+  await pool.query("UPDATE users SET travel_currency = 'INR' WHERE id = $1", [other.id]);
+  await repo.updateTravelCurrency(other.telegram_user_id, "USD");
+  const legacy = await repo.updateTravelCurrency(other.telegram_user_id, null);
+  assert.equal((await repo.getTravelSummary(other.telegram_user_id, legacy.endedTripId)).startedAt, null);
 });
 
 test("persists ambiguous currency review without a default and saves only after an allowed choice", async () => {
@@ -1793,6 +1836,67 @@ test("archives and recreates a partially paid weekly plan without rewriting hist
   )).rows[0].count, 1);
 });
 
+test("reminder preferences persist, and tomorrow's notice neither creates nor consumes a payment action", async () => {
+  const telegramUserId = 990312;
+  const user = await createSmokeUser(telegramUserId);
+  assert.equal(user.daily_reminder_hour, 22);
+  assert.equal(user.planned_reminder_ahead, false);
+  await pool.query("UPDATE users SET onboarding_step = 'completed' WHERE id = $1", [user.id]);
+  const planned = await repo.createPlannedExpense(telegramUserId, {
+    amount: 1000, currency: "THB", description: "Preview smoke", category_slug: "education",
+    recurrence: "monthly", due_day: 27
+  }, new Date("2026-07-01T00:00:00+07:00"));
+  const settings = { baseCurrency: "THB", displayCurrency: "USD", timezone: "Asia/Bangkok" };
+  const claim = {
+    userId: user.id, plannedExpenseId: planned.id, occurrenceDate: "2026-07-27",
+    localDate: "2026-07-26", timezoneUsed: "Asia/Bangkok", ahead: true
+  };
+  assert.equal(await repo.claimPlannedPaymentReminder(claim), null);
+  await repo.updateUserSettings(telegramUserId, {
+    ...settings, dailyEntryReminderEnabled: false, dailyReminderHour: 18, plannedReminderAhead: true
+  });
+  const saved = await repo.updateUserSettings(telegramUserId, settings);
+  assert.equal(saved.daily_reminder_hour, 18);
+  assert.equal(saved.planned_reminder_ahead, true);
+  assert.equal((await repo.listDailyReminderCandidates()).length, 0);
+  assert.equal(await repo.claimPlannedPaymentReminder({ ...claim, userId: 0 }), null);
+  const claims = await Promise.all([repo.claimPlannedPaymentReminder(claim), repo.claimPlannedPaymentReminder(claim)]);
+  assert.equal(claims.filter(Boolean).length, 1);
+  assert.ok(await repo.releasePlannedPaymentReminderClaim(claim));
+  let current = "2026-07-26T14:00:00Z";
+  const sent = [];
+  const service = createPlannedPaymentReminderService({
+    repository: repo,
+    globalEnabled: true,
+    now: () => new Date(current),
+    sendMessage: async (message) => {
+      sent.push(message);
+      return { result: { message_id: 100 + sent.length } };
+    }
+  });
+  assert.equal((await service.runOnce()).sent, 1);
+  assert.equal((await service.runOnce()).sent, 0);
+  assert.equal(sent[0].replyMarkup, undefined);
+  assert.equal(await repo.getPlannedPaymentReminderForTelegramUser(planned.id, telegramUserId, claim.occurrenceDate), null);
+  assert.equal(await repo.snoozePlannedPaymentReminderForTelegramUser(
+    planned.id, telegramUserId, claim.occurrenceDate, "2026-07-28", claim.timezoneUsed
+  ), null);
+  assert.equal((await repo.listOutstandingPlannedPaymentReminders(planned.id)).length, 0);
+  current = "2026-07-27T14:00:00Z";
+  assert.equal((await service.runOnce()).sent, 1);
+  assert.equal((await service.runOnce()).sent, 0);
+  assert.ok(sent[1].replyMarkup.inline_keyboard);
+  const due = await repo.getPlannedPaymentReminderForTelegramUser(planned.id, telegramUserId, claim.occurrenceDate);
+  assert.equal(due.sent_count, 1);
+  assert.equal(Number(due.tg_message_id), 102);
+  assert.ok(await repo.snoozePlannedPaymentReminderForTelegramUser(
+    planned.id, telegramUserId, claim.occurrenceDate, "2026-07-28", claim.timezoneUsed
+  ));
+  current = "2026-07-28T14:00:00Z";
+  assert.equal((await service.runOnce()).sent, 1);
+  assert.equal(sent.length, 3);
+});
+
 test("persists idempotent planned reminder delivery, snooze, pay, and disable state", async () => {
   const telegramUserId = 990013;
   const user = await createSmokeUser(telegramUserId);
@@ -1883,6 +1987,74 @@ test("persists idempotent planned reminder delivery, snooze, pay, and disable st
     (await repo.listPlannedPaymentReminderCandidates()).some((candidate) => candidate.id === planned.id),
     false
   );
+});
+
+test("a non-zero opening balance alone prevents relabelling a budget's currency", async () => {
+  const telegramUserId = 990332;
+  await createSmokeUser(telegramUserId);
+  await repo.setMonthBaseline(telegramUserId, { amount: 500, currency: "THB" });
+  await assert.rejects(repo.updateUserSettings(telegramUserId, { baseCurrency: "USD", displayCurrency: "THB" }),
+    { code: "base_currency_has_history" });
+  assert.equal((await repo.getUserByTelegramId(telegramUserId)).base_currency, "THB");
+});
+
+test("linking yesterday's expense releases a double hold from today's opening budget", async () => {
+  const telegramUserId = 990331;
+  const user = await createSmokeUser(telegramUserId);
+  const now = new Date("2026-07-16T06:00:00Z");
+  const item = expenseItem({ amount: 1200, description: "Internet", spent_at: "2026-07-15T06:00:00Z" });
+  const plan = await repo.createPlannedExpense(telegramUserId, { ...item, recurrence: "monthly", due_day: 15 }, now);
+  const draft = await repo.createDraft(user.id, "Internet 1200", [item]);
+  const saved = await repo.saveDraftAsExpense(draft.id, telegramUserId, { planLinkAt: now });
+  await repo.linkExpenseToPlan(telegramUserId, saved.planLink.callbackData, now);
+  assert.ok((await repo.dashboard(telegramUserId, now)).snapshot.dayPlanLimit > saved.dashboardSnapshot.dayPlanLimit);
+  await repo.undoPlannedExpensePaymentForTelegramUser(plan.id, telegramUserId, "2026-07-15", now);
+  assert.equal((await repo.dashboard(telegramUserId, now)).snapshot.dayPlanLimit, saved.dashboardSnapshot.dayPlanLimit);
+});
+
+test("links a saved Telegram expense once, protects it and restores the same expense on undo", async () => {
+  const telegramUserId = 990330;
+  const user = await createSmokeUser(telegramUserId);
+  const now = new Date("2026-07-15T18:30:00Z");
+  const item = expenseItem({ amount: 15000, category_slug: "home", description: "Аренда", spent_at: now.toISOString() });
+  const plan = await repo.createPlannedExpense(telegramUserId, { ...item, recurrence: "monthly", due_day: 16 }, now);
+  const draft = await repo.createDraft(user.id, "аренда 15000", [item]);
+  const saved = await repo.saveDraftAsExpense(draft.id, telegramUserId, { planLinkAt: now });
+  const { callbackData } = saved.planLink;
+  const expenseId = saved.expenses[0].id;
+  assert.equal(saved.dashboardSnapshot.plannedRemaining, 15000);
+  assert.equal((await repo.linkExpenseToPlan(telegramUserId + 1, callbackData, now)).status, "unavailable");
+  const linked = await Promise.all([1, 2].map(() => repo.linkExpenseToPlan(telegramUserId, callbackData, now)));
+  assert.deepEqual(linked.map(r => r.status).sort(), ["already_linked", "linked"]);
+  const dashboard = await repo.dashboard(telegramUserId, now);
+  assert.equal(dashboard.snapshot.month, 15000);
+  assert.equal(dashboard.snapshot.plannedRemaining, 0);
+  assert.equal(dashboard.snapshot.dayPlanLimit, saved.dashboardSnapshot.dayPlanLimit);
+  assert.equal(dashboard.plannedMonthSummary.paid, 15000);
+  assert.equal(dashboard.plannedExpenses[0].paid_occurrences["2026-07-16"].linked_existing, true);
+  await assert.rejects(repo.updatePlannedExpense(telegramUserId, plan.id, {
+    ...item, recurrence: "monthly", due_day: 17
+  }, now), { code: "planned_schedule_linked" });
+  await assert.rejects(repo.payPlannedExpenseForTelegramUser(plan.id, telegramUserId, now), { code: "already_paid" });
+  await assert.rejects(repo.updateExpenseForTelegramUser(expenseId, telegramUserId, { amount: 1 }, now), { code: "expense_linked_to_plan" });
+  await assert.rejects(repo.deleteExpenseForTelegramUser(expenseId, telegramUserId, now), { code: "expense_linked_to_plan" });
+  const undo = await repo.undoPlannedExpensePaymentForTelegramUser(plan.id, telegramUserId, "2026-07-16", now);
+  assert.equal(undo.expensePreserved, true);
+  assert.equal((await repo.linkExpenseToPlan(telegramUserId, callbackData, now)).status, "unavailable");
+  const expenses = await repo.listExpensesForTelegramUser(telegramUserId, { now });
+  assert.equal(expenses.length, 1);
+  assert.equal(expenses[0].id, expenseId);
+  assert.equal(expenses[0].budget_impact, "regular");
+  assert.deepEqual(expenses[0].spent_at, now);
+  assert.equal((await repo.dashboard(telegramUserId, now)).snapshot.plannedRemaining, 15000);
+  const replay = await repo.saveDraftAsExpense(draft.id, telegramUserId, { planLinkAt: now });
+  assert.equal((await repo.linkExpenseToPlan(telegramUserId, replay.planLink.callbackData, now)).status, "linked");
+  const disabled = await repo.deactivatePlannedExpense(telegramUserId, plan.id, now);
+  assert.equal(disabled.impact.paidAmountKept, 15000);
+  assert.equal((await repo.dashboard(telegramUserId, now)).plannedMonthSummary.paid, 15000);
+  const archivedUndo = await repo.undoPlannedExpensePaymentForTelegramUser(plan.id, telegramUserId, "2026-07-16", now);
+  assert.equal(archivedUndo.expensePreserved, true);
+  assert.equal((await repo.getExpenseForTelegramUser(expenseId, telegramUserId)).budget_impact, "regular");
 });
 
 test("undoes one exact planned payment without changing today's opening snapshot", async () => {

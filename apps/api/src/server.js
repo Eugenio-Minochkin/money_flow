@@ -35,7 +35,7 @@ import { createRateLimiter, getRateLimitKey } from "./rateLimit.js";
 import { createReleaseDigestScheduler } from "./releaseDigestScheduler.js";
 import { createReleaseNotesService } from "./releaseNotesService.js";
 import { createReportScheduler } from "./reportScheduler.js";
-import { createReportService } from "./reportService.js";
+import { createReportService, sendTravelSummary } from "./reportService.js";
 import { readAppRevision } from "./revision.js";
 import { DraftCanceledError, CategoryRequiredError, DraftNotFoundError, createRepository } from "./repository.js";
 import { shouldRateLimitRequest } from "./routing.js";
@@ -622,7 +622,10 @@ async function route(req, res) {
     if (!user) return sendJson(res, 404, { error: "user_not_found" });
     if (!isClientRequestId(body.clientRequestId)) return sendJson(res, 400, { error: "invalid_client_request_id" });
     try {
-      const result = await processMiniAppQuickCapture({ user, clientRequestId: body.clientRequestId, text: body.text, expenseParser, repository });
+      const result = await processMiniAppQuickCapture({
+        user, clientRequestId: body.clientRequestId, text: body.text, repeatExpenseId: body.repeatExpenseId,
+        expenseParser, repository
+      });
       if (!result) return sendJson(res, 409, { error: "quick_capture_request_in_progress" });
       if (!result.replayed) await repository.recordAppEvent?.(user.id, "quick_entry_submitted", { source: "miniapp" });
       if (result.saved) {
@@ -887,7 +890,7 @@ async function route(req, res) {
         if (!plannedExpense) return sendJson(res, 404, { error: "planned_expense_not_found" });
         return sendJson(res, 200, { plannedExpense });
       } catch (error) {
-        if (error.code === "reserve_conflicts_with_planned_change") {
+        if (error.code === "reserve_conflicts_with_planned_change" || error.code === "planned_schedule_linked") {
           return sendJson(res, 409, { error: error.code });
         }
         throw error;
@@ -907,6 +910,15 @@ async function route(req, res) {
     try {
       const user = await repository.updateTravelCurrency(auth.telegramUserId, body.travelCurrency);
       if (!user) return sendJson(res, 404, { error: "user_not_found" });
+      if (user.endedTripId && auth.verified && config.telegramBotToken) {
+        const travelSummary = await sendTravelSummary({
+          repository,
+          telegramUserId: auth.telegramUserId,
+          endedTripId: user.endedTripId,
+          sendMessage: (message) => sendTelegramMessage({ token: config.telegramBotToken, ...message })
+        });
+        return sendJson(res, 200, { travelCurrency: user.travel_currency, travelSummary });
+      }
       return sendJson(res, 200, { travelCurrency: user.travel_currency });
     } catch (error) {
       if (error.code === "unsupported_currency") return sendJson(res, 400, { error: error.code });
@@ -961,10 +973,12 @@ async function route(req, res) {
     try {
       user = await repository.updateUserSettings(auth.telegramUserId, body.settings ?? {});
     } catch (error) {
-      if (["reserve_conflicts_with_budget_change", "reserve_blocks_base_currency_change"].includes(error.code)) {
+      if (["reserve_conflicts_with_budget_change", "reserve_blocks_base_currency_change", "base_currency_has_history"].includes(error.code)) {
         return sendJson(res, 409, { error: error.code, details: error.details });
       }
-      if (error.code === "unsupported_currency") return sendJson(res, 400, { error: error.code });
+      if (["unsupported_currency", "invalid_reminder_settings"].includes(error.code)) {
+        return sendJson(res, 400, { error: error.code });
+      }
       throw error;
     }
     if (!user) return sendJson(res, 404, { error: "user_not_found" });
@@ -1194,9 +1208,15 @@ async function route(req, res) {
     const body = await readJson(req);
     const auth = apiSecurity.resolveTelegramUserId(req, url, body);
     if (auth.error) return sendJson(res, 400, { error: auth.error });
-    const expense = req.method === "PATCH"
-      ? await repository.updateExpenseForTelegramUser(Number(expenseMatch[1]), auth.telegramUserId, body.expense)
-      : await repository.deleteExpenseForTelegramUser(Number(expenseMatch[1]), auth.telegramUserId);
+    let expense;
+    try {
+      expense = req.method === "PATCH"
+        ? await repository.updateExpenseForTelegramUser(Number(expenseMatch[1]), auth.telegramUserId, body.expense)
+        : await repository.deleteExpenseForTelegramUser(Number(expenseMatch[1]), auth.telegramUserId);
+    } catch (error) {
+      if (error.code === "expense_linked_to_plan") return sendJson(res, 409, { error: error.code });
+      throw error;
+    }
     if (!expense) return sendJson(res, 404, { error: "expense_not_found" });
     if (req.method === "DELETE" && expense.draft_id) {
       try {

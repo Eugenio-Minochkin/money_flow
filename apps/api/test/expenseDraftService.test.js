@@ -4,6 +4,13 @@ import test from "node:test";
 import { createExpenseDraftFromText, createMiniAppQuickCaptureDraft, createShortcutExpenseDraft, createTelegramExpenseDraft, ExpenseTextNotRecognizedError } from "../src/expenseDraftService.js";
 import { createExpenseParser } from "../src/expenseParser.js";
 
+test("purchase questions cannot be saved as expenses outside chat either", async () => {
+  await assert.rejects(createExpenseDraftFromText({
+    user: { base_currency: "THB" }, text: "Если куплю кофе за 200 бат?",
+    expenseParser: { parse: () => assert.fail("a preview must never enter capture") }
+  }), { code: "purchase_preview_only" });
+});
+
 test("travel mode defaults only unqualified expenses in Telegram, Mini App and Shortcuts", async () => {
   const claim = async () => ({ state: "claimed", claimVersion: 1 });
   const complete = async ({ items }) => ({ draft: { items } });

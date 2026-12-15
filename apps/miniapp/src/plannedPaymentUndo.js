@@ -31,7 +31,10 @@ export async function runPlannedPaymentUndo({
   formatOccurrenceDate
 }) {
   if (button.disabled || button.busy === true || button.dataset?.busy === "true") return { status: "busy" };
-  if (!confirm(buildPlannedPaymentUndoConfirmation(occurrenceDate, { translate, formatOccurrenceDate }))) {
+  const confirmation = item.paid_occurrences?.[occurrenceDate]?.linked_existing
+    ? translate("plan.unlink", { date: formatOccurrenceDate(occurrenceDate) })
+    : buildPlannedPaymentUndoConfirmation(occurrenceDate, { translate, formatOccurrenceDate });
+  if (!confirm(confirmation)) {
     return { status: "cancelled" };
   }
 
@@ -42,7 +45,8 @@ export async function runPlannedPaymentUndo({
     const result = await undoRequest(item.id, occurrenceDate);
     await Promise.allSettled([loadDashboard(), loadHistory()]);
     const status = result?.status === "already_unpaid" ? "already_unpaid" : "undone";
-    showToast(translate(status === "already_unpaid" ? "toast.plannedPaymentAlreadyUndone" : "toast.plannedPaymentUndone"));
+    showToast(translate(status === "already_unpaid" ? "toast.plannedPaymentAlreadyUndone"
+      : result.expensePreserved ? "plan.unlinked" : "toast.plannedPaymentUndone"));
     return { status, result };
   } catch (error) {
     const code = String(error?.body?.error ?? error?.message ?? "");

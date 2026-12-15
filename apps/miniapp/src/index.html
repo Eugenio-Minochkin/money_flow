@@ -53,6 +53,9 @@
       <section class="tab-page" id="dashboardTab">
         <section class="hero-metric" data-state="good">
           <div class="hero-metric__summary">
+            <button type="button" id="togglePrivacy" aria-pressed="false" data-i18n-aria-label="privacy.hide" aria-label="Hide amounts">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12Q12 -3 22 12Q12 27 2 12Z"/><circle cx="12" cy="12" r="3"/><path class="privacy-slash" d="M3 3L21 21"/></svg>
+            </button>
             <div class="hero-metric__copy">
               <span class="hero-metric__title" id="heroTitle" data-i18n="dashboard.todayRemaining">Осталось сегодня</span>
               <strong class="hero-metric__amount" id="safeToSpend">...</strong>
@@ -89,6 +92,7 @@
             >
               Как посчитано?
             </button>
+            <button type="button" id="previewPurchase" data-i18n="purchase.title">Check a purchase</button>
           </div>
         </section>
 
@@ -114,12 +118,12 @@
           </summary>
           <div class="dashboard-disclosure__body">
             <div class="button-row recovery-actions">
-              <button type="button" class="primary-button" id="saveSafeDraftsButton">Save clear</button>
               <button type="button" class="ghost-button" id="reviewRecoveryDraftsButton">Review</button>
             </div>
             <div class="expense-list" id="dashboardInboxDrafts"></div>
           </div>
         </details>
+        <button type="button" class="primary-button hidden" id="saveSafeDraftsButton" aria-describedby="dashboardInboxPreview">Save clear</button>
 
         <section class="section form-section hidden" id="draftEditorSection">
           <div class="section-heading">
@@ -325,6 +329,10 @@
           <div class="section-heading">
             <h2 data-i18n="screen.history">История</h2>
           </div>
+          <div class="history-load-status hidden" role="status" id="historyInboxError">
+            <span data-i18n="history.inboxError">Could not load drafts.</span>
+            <button type="button" class="ghost-button" id="retryHistoryInbox" data-i18n="history.retry">Retry</button>
+          </div>
           <section class="inbox-block history-inbox-compact hidden" id="inboxBlock">
             <div class="section-heading compact-heading">
               <h3 id="inboxTitle">Needs review</h3>
@@ -357,8 +365,21 @@
                 <button type="button" class="history-filter-chip" data-history-period="last7" data-i18n="history.last7">7 дней</button>
                 <button type="button" class="history-filter-chip active" data-history-period="month" data-i18n="history.thisMonth">Месяц</button>
               </div>
-              <button type="button" class="history-filter-chip history-date-action" id="openHistoryDatePicker" data-i18n="history.customPeriod">Выбрать даты</button>
+              <div class="history-date-actions">
+                <button type="button" class="history-filter-chip" data-history-period="previous_month" data-i18n="history.previousMonthAction">Предыдущий месяц</button>
+                <button type="button" class="history-filter-chip history-date-action" id="openHistoryDatePicker" data-i18n="history.customPeriod">Выбрать даты</button>
+              </div>
             </div>
+            <details class="history-refinements" id="historyRefinements">
+              <summary><span data-i18n="history.filters">Фильтры</span><strong id="historyFilterSelection"></strong></summary>
+              <div class="history-filter-controls">
+                <label><span data-i18n="forms.category">Категория</span><select id="historyCategory"></select></label>
+                <label><span data-i18n="history.purchaseCurrency">Валюта покупки</span><select id="historyCurrency"></select></label>
+                <label><span data-i18n="history.tag">Тег</span><select id="historyTag"></select></label>
+                <label><span data-i18n="history.impact">Тип расхода</span><select id="historyImpact"></select></label>
+              </div>
+              <button type="button" class="ghost-button" id="resetHistoryFilters" data-i18n="history.clearFilters">Сбросить фильтры</button>
+            </details>
             <div class="history-period-summary" id="historyPeriodSummary"></div>
             <details class="history-analytics" id="historyAnalytics">
               <summary>
@@ -471,6 +492,24 @@
                   </span>
                   <input id="dailyReminderInput" name="dailyEntryReminderEnabled" type="checkbox" />
                 </label>
+                <label class="settings-row">
+                  <span data-i18n="settings.dailyHour">Local time</span>
+                  <select id="dailyReminderHour" name="dailyReminderHour">
+                    <option value="18">18:00</option>
+                    <option value="19">19:00</option>
+                    <option value="20">20:00</option>
+                    <option value="21">21:00</option>
+                    <option value="22" selected>22:00</option>
+                    <option value="23">23:00</option>
+                  </select>
+                </label>
+                <label class="toggle-setting settings-toggle">
+                  <span>
+                    <strong data-i18n="settings.plannedAhead">One day before a payment</strong>
+                    <small data-i18n="settings.plannedAheadHint">An extra reminder the evening before a planned payment.</small>
+                  </span>
+                  <input id="plannedReminderAhead" name="plannedReminderAhead" type="checkbox" />
+                </label>
               </div>
             </section>
             <section class="settings-section">
@@ -572,6 +611,13 @@
 
     <div class="hidden" id="expenseEditorHost">
       <form class="form-stack hidden" id="expenseForm"></form>
+      <section class="form-stack hidden" id="purchasePreview">
+        <label><span id="purchaseLabel"></span>
+          <input id="purchasePrice" type="text" inputmode="decimal" autocomplete="off" maxlength="16" />
+        </label>
+        <small class="settings-hint" data-i18n="purchase.hint">Estimate only. No expense will be saved.</small>
+        <output id="purchaseResult" for="purchasePrice" aria-live="polite"></output>
+      </section>
     </div>
     <div class="edit-modal-backdrop hidden" id="editModalBackdrop"></div>
     <section class="edit-modal hidden" id="editModal" role="dialog" aria-modal="true" aria-labelledby="editModalTitle">
@@ -612,7 +658,10 @@
     <div class="quick-entry-backdrop hidden" id="quickEntryBackdrop"></div>
     <section class="quick-entry-sheet hidden" id="quickEntrySheet" role="dialog" aria-modal="true" aria-labelledby="quickEntryTitle">
       <div class="quick-entry-sheet__handle" aria-hidden="true"></div>
-      <h2 id="quickEntryTitle" data-i18n="quickEntry.title">New expense</h2>
+      <div class="quick-entry-heading">
+        <h2 id="quickEntryTitle" data-i18n="quickEntry.title">New expense</h2>
+        <button type="button" id="closeQuickEntry" class="ghost-button" aria-label="Close" data-i18n-aria-label="actions.close">×</button>
+      </div>
       <form id="quickEntryForm" class="form-stack">
         <label><span data-i18n="quickEntry.prompt">What did you spend?</span><textarea id="quickEntryText" required placeholder="For example: coffee 120 baht" data-i18n-placeholder="quickEntry.placeholder"></textarea></label>
         <p class="quick-entry-status" id="quickEntryStatus" aria-live="polite"></p>
