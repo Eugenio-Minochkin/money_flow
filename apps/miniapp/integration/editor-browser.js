@@ -60,6 +60,74 @@ async function openApp(t, { query = "", device = "America/New_York", profile = "
   return page;
 }
 
+test("Siri setup discards an expired preparation and can activate a fresh key", async t => {
+  const activations = [];
+  let prepared = 0;
+  const page = await openApp(t, { query: "view=settings", api: async (path, route) => {
+    if (path === "/api/quick-access") await route.fulfill({ json: { iosShortcutUrl: "https://www.icloud.com/shortcuts/example" } });
+    else if (path === "/api/quick-access-token-preparations") {
+      await route.fulfill({ json: { preparationId: ++prepared, token: "synthetic-" + prepared } });
+    } else if (path.endsWith("/activate")) {
+      activations.push(path);
+      if (activations.length === 1) await route.fulfill({ status: 409, json: { error: "quick_access_preparation_expired" } });
+      else await route.fulfill({ json: { ok: true } });
+    } else return false;
+    return true;
+  } });
+  await page.evaluate(() => {
+    Object.defineProperty(navigator, "clipboard", { value: { writeText: async () => { throw new Error("denied"); } } });
+    window.Telegram = { WebApp: { openLink: () => { throw new Error("opening blocked"); } } };
+  });
+  await page.locator("#openShortcutSetupButton").click();
+  for (const id of [1, 2]) {
+    await page.locator("#shortcutSetupPrimaryButton").click();
+    await page.locator("#copyShortcutKeyButton").click();
+    await page.locator("#showShortcutKeyButton").click();
+    const field = page.locator("#shortcutKeyFallbackValue");
+    assert.equal(await field.inputValue(), "synthetic-" + id);
+    await page.locator("#openShortcutAfterManualCopyButton").click();
+    await page.locator("#shortcutSetupErrorState").waitFor();
+    assert.equal(await field.inputValue(), "");
+    assert.match(await page.locator("#shortcutSetupErrorState").innerText(), id === 1 ? /new key/i : /open shortcut/i);
+    assert.equal(activations.at(-1), "/api/quick-access-token-preparations/" + id + "/activate");
+  }
+  assert.equal(await page.locator("#installShortcutLink").isVisible(), true);
+  assert.equal(activations.length, 2);
+});
+
+test("Siri setup shows a missing installation link without claiming the Shortcut is ready", async t => {
+  const page = await openApp(t, { query: "view=settings", api: async (path, route) => {
+    if (path !== "/api/quick-access") return false;
+    await route.fulfill({ json: { iosShortcutUrl: null, shortcutConfigured: true } });
+    return true;
+  } });
+  await page.locator("#openShortcutSetupButton").click();
+  await page.locator("#shortcutSetupUnavailableState").waitFor();
+  assert.equal(await page.locator("#quickAccessConfiguredBadge").isVisible(), false);
+  assert.match(await page.locator("#shortcutSetupUnavailableState").innerText(), /iCloud/);
+  assert.equal(await page.locator("#shortcutSetupPrimaryButton").isVisible(), false);
+});
+
+test("closing Siri setup discards a preparation that arrives after reopening", async t => {
+  let release;
+  const pending = new Promise(resolve => { release = resolve; });
+  const page = await openApp(t, { query: "view=settings", api: async (path, route) => {
+    if (path === "/api/quick-access") await route.fulfill({ json: { iosShortcutUrl: "https://www.icloud.com/shortcuts/example" } });
+    else if (path === "/api/quick-access-token-preparations") {
+      await pending;
+      await route.fulfill({ json: { preparationId: 1, token: "synthetic" } });
+    } else return false;
+    return true;
+  } });
+  await page.locator("#openShortcutSetupButton").click();
+  await page.locator("#shortcutSetupPrimaryButton").click();
+  await page.locator("#closeShortcutSetupButton").click();
+  await page.locator("#openShortcutSetupButton").click();
+  release();
+  await page.locator("#shortcutSetupPrimaryButton:enabled").waitFor({ state: "attached" });
+  assert.equal(await page.locator("#shortcutSetupPreparedState").isVisible(), false);
+});
+
 test("full draft editor requires an explicit candidate before confirming pesos", async t => {
   const page = await openApp(t, { query: "draftId=7" });
   const currency = page.locator("[name=draft-0-currency]");

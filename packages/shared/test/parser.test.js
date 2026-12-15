@@ -149,6 +149,53 @@ test("recognizes exact international currency names, ISO codes and symbols", () 
   }
 });
 
+test("qualified rupees keep the country, even in dictated or compact amounts", () => {
+  for (const [text, amount, code] of [
+    ["отель 12450 индийских рупии", 12450, "INR"],
+    ["отель 102 индийские рупии", 102, "INR"],
+    ["2 индийские рупии отель", 2, "INR"],
+    ["отель 31 индийская рупия", 31, "INR"],
+    ["отель триста индийских рупий", 300, "INR"],
+    ["отель, триста индийских рупии", 300, "INR"],
+    ["отель 350, индийских рупий", 350, "INR"],
+    ["отель 350 индийских  рупий", 350, "INR"],
+    ["отель 350 в индийских рупиях", 350, "INR"],
+    ["отель 350 индийскими рупиями", 350, "INR"],
+    ["отель 35000 в индонезийских рупиях", 35000, "IDR"],
+    ["отель 35000 индонезийскими рупиями", 35000, "IDR"],
+    ["отель 12500 индонезийских рупии", 12500, "IDR"],
+    ["отель две тысячи индонезийских рупий", 2000, "IDR"],
+    ["отель 502 индонезийские рупии", 502, "IDR"],
+    ["отель ₹350", 350, "INR"],
+    ["отель 350₹", 350, "INR"],
+    ["отель 350INR", 350, "INR"],
+    ["отель 35000idr", 35000, "IDR"]
+  ]) {
+    const [item] = parseExpenseText(text, { defaultCurrency: "THB" }).expenses;
+    assert.deepEqual([item?.amount, item?.currency, item?.description, item?.needs_review],
+      [amount, code, "отель", false], text);
+  }
+  assert.equal(parseExpenseText("индийский чай 350", { defaultCurrency: "USD" }).expenses[0].currency, "USD");
+  assert.equal(parseExpenseText("кофе ₹350 USD").expenses.length, 0);
+});
+
+test("qualified rupees in a mixed message do not affect adjacent currencies", () => {
+  const { expenses } = parseExpenseText("кофе 65 бат, йога 350 индийских рупии и такси 12 USD");
+  assert.deepEqual(expenses.map(item => [item.amount, item.currency]), [[65, "THB"], [350, "INR"], [12, "USD"]]);
+});
+
+test("unqualified Russian rupees require a choice even for a rupee default", () => {
+  for (const text of ["2 рупии кофе", "кофе 31 рупия", "кофе 32 рупии", "кофе 35 рупий", "кофе 32рупии", "кофе за 1 рупию"]) {
+    const [item] = parseExpenseText(text, { defaultCurrency: "INR" }).expenses;
+    assert.equal(item?.currency, null, text);
+    assert.equal(item.review_reason, "currency_ambiguous", text);
+    assert.equal(item.needs_review, true, text);
+    assert.ok(item.currency_candidates.includes("INR") && item.currency_candidates.includes("IDR"), text);
+    assert.ok(!item.currency_candidates.includes("BDT"), text);
+    assert.equal(item.description, "кофе", text);
+  }
+});
+
 test("preserves ambiguous explicit currency as a reviewable item", () => {
   for (const text of ["еда 1000 рупий", "food 1000 rupees", "такси 100 дирхам"]) {
     const parsed = parseExpenseText(text, { defaultCurrency: "USD" });

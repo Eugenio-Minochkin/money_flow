@@ -1086,7 +1086,7 @@ test("Quick Access token status and concurrent request idempotency are durable",
   ]);
   assert.equal(parserCalls, 1);
   assert.equal(first.draft.id, second.draft.id);
-  assert.deepEqual([first.replayed, second.replayed], [false, false]);
+  assert.deepEqual([first.replayed, second.replayed], [false, true]);
   assert.equal((await pool.query("SELECT COUNT(*)::int AS count FROM drafts WHERE user_id = $1", [user.id])).rows[0].count, 3);
   const otherUser = await createSmokeUser(990015);
   assert.equal(await repo.claimShortcutRequest(token.id, otherUser.id, "foreign-request"), null);
@@ -1122,6 +1122,7 @@ test("Shortcut Smart Save survives concurrent and lost-response replay with one 
   assert.equal(parserCalls, 1);
   assert.deepEqual([...concurrent, replay].map((result) => result.state), ["saved", "saved", "saved"]);
   assert.equal(new Set([...concurrent, replay].map((result) => String(result.expense.id))).size, 1);
+  assert.equal([...concurrent, replay].filter(result => !result.replayed).length, 1);
   assert.equal(replay.replayed, true);
   assert.equal(replay.alreadySaved, true);
   assert.equal((await pool.query("SELECT COUNT(*)::int AS count FROM drafts WHERE user_id = $1", [user.id])).rows[0].count, 1);

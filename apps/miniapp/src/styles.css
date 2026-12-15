@@ -149,6 +149,7 @@ body.shortcut-setup-open {
 .shortcut-setup-sheet__header p { margin: 5px 0 0; color: var(--muted); font-size: 14px; line-height: 1.4; }
 .shortcut-setup-sheet__close { flex: 0 0 auto; width: 34px; min-height: 34px; height: 34px; padding: 0 0 3px; border-radius: 50%; background: var(--accent-soft); color: var(--ink); font-size: 22px; line-height: 1; }
 .shortcut-setup-sheet__body { min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 16px 0; }
+#shortcutSetupErrorState { margin-top: 14px; color: var(--ink); line-height: 1.4; }
 .shortcut-setup-benefits { display: grid; gap: 10px; margin: 0; padding: 0; list-style: none; }
 .shortcut-setup-benefits li { position: relative; padding-left: 24px; color: var(--ink); font-size: 14px; line-height: 1.4; }
 .shortcut-setup-benefits li::before { position: absolute; left: 0; color: var(--accent); content: "✓"; font-weight: 900; }

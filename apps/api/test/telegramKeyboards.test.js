@@ -84,6 +84,8 @@ test("ambiguous currency draft offers only candidate currencies and cannot save"
   assert.ok(buttons.every((button) => button.callback_data !== "d:42:confirm"));
   assert.ok(buttons.some((button) => button.callback_data === "d:42:u:0:INR"));
   assert.ok(buttons.some((button) => button.callback_data === "d:42:u:0:IDR"));
+  assert.match(buttons.find(button => button.callback_data === "d:42:u:0:INR").text, /🇮🇳 INR/);
+  assert.match(buttons.find(button => button.callback_data === "d:42:u:0:IDR").text, /🇮🇩 IDR/);
   assert.ok(buttons.every((button) => !button.callback_data?.endsWith(":USD")));
 });
 

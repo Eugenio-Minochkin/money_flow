@@ -26,6 +26,7 @@ In the Telegram HTML Widget for one saved expense, place the saved badge above t
 
 ## Settings
 
+- Siri setup shows whether the key is active. Installation is confirmed on the iPhone. Discard an invalid preparation, allow a fresh setup, and keep a retry for uncertain network outcomes. Closing the sheet clears the temporary key even if preparation finishes later.
 - Settings must not feel like an admin panel.
 - Use compact or collapsible sections for secondary settings.
 - Keep high-frequency settings easy to scan and low-frequency settings tucked away.

@@ -233,7 +233,8 @@ let quickAccessPreparedToken = null;
 let quickAccessClipboardFailed = false;
 let quickAccessKeyRevealed = false;
 let quickAccessConfigured = false;
-let quickAccessSetupError = false;
+let quickAccessSetupError = null;
+let shortcutSetupSession = 0;
 let pendingQuickEntry = null;
 document.querySelector("#openQuickEntryButton")?.addEventListener("click", () => {
   resetQuickEntryView();
@@ -432,25 +433,19 @@ function initializeTelegramQuickAccess() {
 }
 
 async function createQuickAccessToken() {
-  if (quickAccessTokenBusy) return;
-  if (!quickAccessShortcutUrl) {
-    quickAccessSetupError = true;
-    renderShortcutSetupState();
-    return;
-  }
+  if (quickAccessTokenBusy || !quickAccessShortcutUrl) return;
+  const session = shortcutSetupSession;
   quickAccessTokenBusy = true;
-  quickAccessSetupError = false;
+  quickAccessSetupError = null;
   setQuickAccessTokenBusy(true);
   try {
     const outcome = await prepareShortcutSetup({ api, telegramUserId });
+    if (session !== shortcutSetupSession) return;
     quickAccessPreparationId = outcome.preparationId;
     quickAccessPreparedToken = outcome.token;
     if (outcome.status !== "prepared") {
-      quickAccessSetupError = true;
-      return;
+      quickAccessSetupError = "quickAccess.setupFailed";
     }
-  } catch {
-    quickAccessSetupError = true;
   } finally {
     quickAccessTokenBusy = false;
     setQuickAccessTokenBusy(false);
@@ -466,8 +461,19 @@ function setQuickAccessTokenBusy(busy) {
 }
 
 async function activatePreparedShortcutAndOpen() {
-  const outcome = await activatePreparedShortcut({ api, telegramUserId, preparationId: quickAccessPreparationId, shortcutUrl: quickAccessShortcutUrl, openShortcut: openSharedShortcut });
-  if (outcome.status !== "activated") { quickAccessSetupError = true; return outcome; }
+  if (!quickAccessPreparationId) return;
+  const session = shortcutSetupSession;
+  const outcome = await activatePreparedShortcut({
+    api, telegramUserId, preparationId: quickAccessPreparationId, shortcutUrl: quickAccessShortcutUrl,
+    openShortcut: url => { if (session === shortcutSetupSession) openSharedShortcut(url); }
+  });
+  if (outcome.status !== "activated") {
+    if (session !== shortcutSetupSession) return outcome;
+    const invalid = outcome.status === "preparation_invalid";
+    if (invalid) clearPreparedShortcutSetup();
+    quickAccessSetupError = invalid ? "quickAccess.keyExpired" : "quickAccess.activationFailed";
+    return outcome;
+  }
   quickAccessConfigured = true;
   clearPreparedShortcutSetup();
   return outcome;
@@ -506,15 +512,20 @@ async function openShortcutAfterManualCopy() {
 
 function clearPreparedShortcutSetup() {
   quickAccessPreparationId = null; quickAccessPreparedToken = null; quickAccessClipboardFailed = false; quickAccessKeyRevealed = false;
-  quickAccessSetupError = false;
   const field = document.querySelector("#shortcutKeyFallbackValue");
   if (field) field.value = "";
 }
 
 function openSharedShortcut(url) {
-  const telegram = window.Telegram?.WebApp;
-  if (telegram?.openLink) return telegram.openLink(url);
-  window.open(url, "_blank", "noopener");
+  quickAccessSetupError = null;
+  try {
+    const telegram = window.Telegram?.WebApp;
+    if (telegram?.openLink) telegram.openLink(url);
+    else window.open(url, "_blank", "noopener");
+  } catch {
+    quickAccessSetupError = "quickAccess.openFailed";
+  }
+  renderShortcutSetupState();
 }
 
 function openShortcutSetup() {
@@ -525,6 +536,8 @@ function openShortcutSetup() {
 }
 
 function closeShortcutSetup() {
+  shortcutSetupSession += 1;
+  quickAccessSetupError = null;
   document.querySelector("#shortcutSetupSheet")?.classList.add("hidden");
   document.querySelector("#shortcutSetupBackdrop")?.classList.add("hidden");
   document.body.classList.remove("shortcut-setup-open");
@@ -534,7 +547,7 @@ function closeShortcutSetup() {
 function renderShortcutSetupState() {
   const unavailable = !quickAccessShortcutUrl;
   const prepared = Boolean(quickAccessPreparationId && quickAccessPreparedToken);
-  document.querySelector("#quickAccessConfiguredBadge")?.classList.toggle("hidden", !quickAccessConfigured);
+  document.querySelector("#quickAccessConfiguredBadge")?.classList.toggle("hidden", !quickAccessConfigured || unavailable);
   document.querySelector("#quickAccessUnavailableState")?.classList.toggle("hidden", !unavailable);
   document.querySelector("#retryShortcutSetupConfigButton")?.classList.toggle("hidden", !unavailable);
   document.querySelector("#shortcutSetupUnavailableState")?.classList.toggle("hidden", !unavailable);
@@ -548,17 +561,13 @@ function renderShortcutSetupState() {
   document.querySelector("#shortcutKeyManualFallback")?.classList.toggle("hidden", !quickAccessKeyRevealed);
   const error = document.querySelector("#shortcutSetupErrorState");
   if (error) {
-    error.textContent = quickAccessSetupError ? t("quickAccess.setupFailed") : "";
+    error.textContent = quickAccessSetupError ? t(quickAccessSetupError) : "";
     error.classList.toggle("hidden", !quickAccessSetupError);
   }
 }
 
 async function reconfigureQuickAccessToken() {
-  if (quickAccessTokenBusy) {
-    quickAccessSetupError = true;
-    renderShortcutSetupState();
-    return;
-  }
+  if (quickAccessTokenBusy) return;
   if (!window.confirm(t("quickAccess.reconfigureConfirm"))) return;
   await createQuickAccessToken();
 }
@@ -569,10 +578,10 @@ async function loadQuickAccessConfig() {
     const data = await api(`/api/quick-access?telegramUserId=${encodeURIComponent(telegramUserId)}`);
     quickAccessShortcutUrl = data.iosShortcutUrl || null;
     quickAccessConfigured = Boolean(data.shortcutConfigured);
-    quickAccessSetupError = false;
+    quickAccessSetupError = null;
   } catch {
     quickAccessShortcutUrl = null;
-    quickAccessSetupError = true;
+    quickAccessSetupError = "quickAccess.configFailed";
   } finally {
     renderShortcutSetupState();
   }

@@ -23,7 +23,9 @@ test("explicit ambiguous currency bypasses OpenAI in every local-parser mode", a
   for (const options of [
     { fastPathMode: "enabled", localFirstRolloutPercent: 100 },
     { fastPathMode: "enabled", localFirstRolloutPercent: 0 },
-    { fastPathMode: "shadow" }
+    { fastPathMode: "shadow" },
+    { fastPathMode: "off" },
+    { fastPathMode: "off", llmEnabled: false }
   ]) {
     let openAiCalls = 0;
     let trace;
@@ -38,17 +40,48 @@ test("explicit ambiguous currency bypasses OpenAI in every local-parser mode", a
       }
     });
 
-    const result = await parser.parse("еда 1000 рупий", {
-      userId: 42,
-      defaultCurrency: "USD",
-      onLlmTrace(metadata) { trace = metadata; }
-    });
+    for (const text of ["еда 1000 рупий", "еда 102 рупии", "еда 102 рупии и такси 15 USD"]) {
+      const result = await parser.parse(text, {
+        userId: 42,
+        defaultCurrency: "USD",
+        onLlmTrace(metadata) { trace = metadata; }
+      });
+      assert.equal(openAiCalls, 0, options.fastPathMode);
+      assert.equal(result.expenses[0].currency, null);
+      assert.equal(result.expenses[0].review_reason, "currency_ambiguous");
+      if (text.includes("такси")) assert.equal(result.expenses[1].currency, "USD");
+      assert.equal(trace.parserRoute, "local_currency_ambiguous");
+      assert.equal(trace.llmSkipped, true);
+    }
+  }
+});
 
-    assert.equal(openAiCalls, 0, options.fastPathMode);
-    assert.equal(result.expenses[0].currency, null);
-    assert.equal(result.expenses[0].review_reason, "currency_ambiguous");
-    assert.equal(trace.parserRoute, "local_currency_ambiguous");
-    assert.equal(trace.llmSkipped, true);
+test("off mode retains the existing model-only route for unrelated exact currencies", async () => {
+  let localCalls = 0;
+  const parser = createExpenseParser({
+    apiKey: "test-key", fastPathMode: "off",
+    localParser: () => { localCalls += 1; return { expenses: [] }; },
+    fetchImpl: async () => jsonResponse({ output_text: JSON.stringify({ expenses: [] }) })
+  });
+  await parser.parse("coffee 80 THB");
+  assert.equal(localCalls, 0);
+});
+
+test("an extracted rupee currency survives an incorrect model default", async () => {
+  for (const fastPathMode of ["off", "shadow"]) {
+    const parser = createExpenseParser({
+      apiKey: "test-key", fastPathMode,
+      fetchImpl: async () => jsonResponse({ output_text: JSON.stringify({
+        expenses: [{ amount: 350, currency: "THB", description: "такси", category_slug: "transport", confidence: 0.9 }]
+      }) })
+    });
+    for (const [name, code] of [["индийских рупии", "INR"], ["индонезийских рупий", "IDR"]]) {
+      for (const amount of [350, 3500]) {
+        const result = await parser.parse(`такси ${amount} ${name}`, { defaultCurrency: "THB" });
+        assert.equal(result.expenses[0]?.currency, code);
+        assert.equal(result.expenses[0].amount, amount);
+      }
+    }
   }
 });
 

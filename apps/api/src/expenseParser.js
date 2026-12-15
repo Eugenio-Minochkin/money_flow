@@ -1,7 +1,7 @@
 import crypto from "node:crypto";
 
 import { parseExpenseText } from "../../../packages/shared/src/parser.js";
-import { SUPPORTED_CURRENCY_CODES, normalizeCurrency, recognizeCurrencyText } from "../../../packages/shared/src/currencies.js";
+import { SUPPORTED_CURRENCY_CODES, hasAmbiguousCurrencyWord, normalizeCurrency, recognizeCurrencyText } from "../../../packages/shared/src/currencies.js";
 import { CATEGORIES } from "../../../packages/shared/src/categories.js";
 import { localDateKey } from "../../../packages/shared/src/time.js";
 import { normalizeRolloutPercent } from "./parserRollout.js";
@@ -44,6 +44,8 @@ export function createExpenseParser(options = {}) {
       const timeZone = parseOptions.timeZone ?? "Asia/Bangkok";
       const shouldRunLocalFastPath = fastPathMode === "enabled" || fastPathMode === "shadow";
       const shouldGuardExplicitDecimal = hasExplicitDecimalAmount(text);
+      const currency = recognizeCurrencyText(text);
+      const explicitRupee = currency.code === "INR" || currency.code === "IDR";
       const inRollout = fastPathMode === "enabled"
         ? isInLocalFirstRollout({
             userId: parseOptions.rolloutUserId ?? parseOptions.userId,
@@ -68,7 +70,7 @@ export function createExpenseParser(options = {}) {
         ...(Number.isFinite(localEvaluateMs) ? { localEvaluateMs } : {}),
         parserTotalMs: elapsedMs(performanceNow, parserStartedAt)
       });
-      if (shouldRunLocalFastPath || shouldGuardExplicitDecimal || !apiKey || !fetchImpl) {
+      if (shouldRunLocalFastPath || shouldGuardExplicitDecimal || explicitRupee || !apiKey || !fetchImpl || hasAmbiguousCurrencyWord(text)) {
         const localParseStartedAt = performanceNow();
         try {
           localResult = localParser(text, { now: now(), defaultCurrency, timeZone, maxLocalAmount });
@@ -116,12 +118,6 @@ export function createExpenseParser(options = {}) {
         return localResult;
       }
 
-      if (!llmEnabled) {
-        const error = new PaidProviderDisabledError("openai_parser");
-        if (isLocalFallbackAcceptance(localFastPath.localAcceptanceLevel) && localResult) return localResult;
-        throw error;
-      }
-
       if (hasCurrencyAmbiguity(localResult)) {
         emitTrace({
           parserEngine: "local-ambiguity-barrier",
@@ -136,6 +132,11 @@ export function createExpenseParser(options = {}) {
           responseChars: JSON.stringify(localResult).length
         });
         return localResult;
+      }
+
+      if (!llmEnabled) {
+        if (isLocalFallbackAcceptance(localFastPath.localAcceptanceLevel) && localResult) return localResult;
+        throw new PaidProviderDisabledError("openai_parser");
       }
 
       if (fastPathMode === "enabled" && inRollout && (isLocalPrimaryAcceptance(localFastPath.localAcceptanceLevel)
@@ -178,7 +179,10 @@ export function createExpenseParser(options = {}) {
             requestKey: parseOptions.requestKey ?? null
           }) : null
         });
-        parsed.result = preserveExplicitDecimalAmount(text, localResult, localFastPath, parsed.result);
+        const locallySafe = isLocalFallbackAcceptance(localFastPath.localAcceptanceLevel);
+        const protectDecimal = shouldGuardExplicitDecimal && (locallySafe || currency.kind === "exact");
+        const protectRupee = explicitRupee && locallySafe && localResult?.expenses?.[0]?.currency === currency.code;
+        if (protectDecimal || protectRupee) parsed.result = preserveExplicitMoney(localResult, parsed.result);
         const parserRoute = resolveLlmParserRoute({ fastPathMode, inRollout, localFastPath, localParserError });
         const shouldCompareShadow = (fastPathMode === "shadow" || parserRoute === "rollout_excluded")
           && isLocalShadowEligible(localFastPath.localAcceptanceLevel);
@@ -581,15 +585,10 @@ function hasLocalCandidate(result) {
   return Array.isArray(result?.expenses) && result.expenses.length > 0;
 }
 
-function preserveExplicitDecimalAmount(text, localResult, localFastPath, llmResult) {
+function preserveExplicitMoney(localResult, llmResult) {
   const localExpense = localResult?.expenses?.length === 1 ? localResult.expenses[0] : null;
   const llmExpense = llmResult?.expenses?.length === 1 ? llmResult.expenses[0] : null;
-  const locallySafe = isLocalFallbackAcceptance(localFastPath?.localAcceptanceLevel)
-    || recognizeCurrencyText(text).kind === "exact";
-  if (!hasExplicitDecimalAmount(text)
-    || !locallySafe
-    || !localExpense
-    || !llmExpense) return llmResult;
+  if (!localExpense || !llmExpense) return llmResult;
   return {
     ...llmResult,
     expenses: [{ ...llmExpense, amount: localExpense.amount, currency: localExpense.currency }]

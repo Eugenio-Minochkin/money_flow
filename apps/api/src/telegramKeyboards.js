@@ -1,5 +1,6 @@
 import { treatmentLabels } from "./telegramExpenseEditor.js";
 import { CATEGORIES } from "../../../packages/shared/src/categories.js";
+import { currencyLabel } from "../../../packages/shared/src/currencies.js";
 import { draftNeedsCategoryChoice } from "./draftCategory.js";
 import { miniAppHomeButton, webAppButton } from "./telegramWebAppButtons.js";
 
@@ -105,7 +106,7 @@ export function draftKeyboard(draftId, items = [], miniAppUrl, telegramUserId, l
       if (item?.review_reason !== "currency_ambiguous" || item?.currency != null) continue;
       const candidates = [...new Set(item.currency_candidates ?? [])].filter((code) => /^[A-Z]{3}$/u.test(code));
       rows.push(...candidates.map((code) => [{
-        text: `${language === "ru" ? "Выбрать" : "Use"} ${code}`,
+          text: `${language === "ru" ? "Выбрать" : "Use"} ${currencyLabel(code)}`,
         callback_data: `d:${draftId}:u:${index}:${code}`
       }]));
     }

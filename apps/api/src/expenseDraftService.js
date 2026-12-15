@@ -1,3 +1,5 @@
+import { normalizeVoiceMoneyTranscript } from "./voiceMoneyNormalization.js";
+
 export class ExpenseTextNotRecognizedError extends Error {
   constructor() {
     super("amount_not_found");
@@ -28,7 +30,10 @@ export async function createExpenseDraftFromText({ user, text, source, expensePa
 
 export async function createShortcutExpenseDraft({ user, tokenId, clientRequestId, text, expenseParser, repository }) {
   const key = `${tokenId}:${clientRequestId}`;
-  if (shortcutInFlight.has(key)) return shortcutInFlight.get(key);
+  if (shortcutInFlight.has(key)) {
+    const shared = await shortcutInFlight.get(key);
+    return shared ? { ...shared, replayed: true } : shared;
+  }
   const operation = createShortcutExpenseDraftOnce({ user, tokenId, clientRequestId, text, expenseParser, repository });
   shortcutInFlight.set(key, operation);
   try { return await operation; } finally { shortcutInFlight.delete(key); }
@@ -150,7 +155,7 @@ async function createShortcutExpenseDraftOnce({ user, tokenId, clientRequestId, 
   }
   let result;
   try {
-    const items = await parseExpenseItems({ user, text, expenseParser, parserOptions: {
+    const items = await parseExpenseItems({ user, text: normalizeVoiceMoneyTranscript(text), expenseParser, parserOptions: {
       requestKey: `shortcut:${tokenId}:${clientRequestId}`
     } });
     result = await repository.completeShortcutRequest({ tokenId, userId: user.id, clientRequestId, claimVersion: claim.claimVersion, sourceText: text, items });

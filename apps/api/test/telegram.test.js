@@ -4484,6 +4484,25 @@ test("Russian language callback sends Russian budget setup text", async () => {
   assert.equal(repo.user.onboarding_step, "budget_setup");
 });
 
+test("budget setup distinguishes India from Indonesia and asks about bare rupees", async () => {
+  for (const [text, currency] of [
+    ["3000 индийских рупии", "INR"], ["3000 индонезийских рупий", "IDR"], ["3000 рупии", null]
+  ]) {
+    const repo = fakeRepository();
+    repo.user = { id: 1, interface_language: "ru", base_currency: "THB", onboarding_step: "budget_setup", onboarding_data: {} };
+    const messages = [];
+    const bot = createTelegramBot({ token: "test-token", miniAppUrl: "http://localhost:3000", repository: repo,
+      telegramClient: captureTelegramClient(messages),
+      now: () => new Date("2026-06-02T10:00:00+07:00") });
+    await bot.handleUpdate({ message: { chat: { id: 10 }, from: { id: 100 }, text } });
+    assert.equal(repo.settings?.baseCurrency ?? null, currency, text);
+    if (!currency) {
+      assert.equal(repo.user.onboarding_data.monthlyBudgetAmount, 3000);
+      assert.match(messages.at(-1).text, /INR.*IDR/);
+    }
+  }
+});
+
 test("budget setup can collect currency and monthly budget step by step", async () => {
   const calls = [];
   const repo = fakeRepository();
