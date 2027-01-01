@@ -782,6 +782,7 @@ test("budget currency has its own preview, explicit amount, persisted schedule a
     await page.locator("#currencyChangePreview").waitFor();
   };
   await pick();
+  assert.match(await page.locator("#currencyChangePreview").innerText(), /с 1-го по 3-е/);
   assert.equal(await page.locator("#baseCurrencyInput").inputValue(), "THB");
   assert.equal(await page.locator("#newCurrencyBudget").inputValue(), "1285.71");
   assert.match(await page.locator("#currencyChangePreview").innerText(), /1 января 2027.*Asia\/Bangkok/);
@@ -794,11 +795,130 @@ test("budget currency has its own preview, explicit amount, persisted schedule a
   await page.reload();
   await page.locator("#pendingCurrencyChange").waitFor();
   assert.match(await page.locator("#pendingCurrencyChange").innerText(), /300,25 USD/);
+  assert.match(await page.locator("#pendingCurrencyChange").innerText(), /с 1-го по 3-е/);
   await page.locator("#cancelCurrencyChange").click();
   await page.locator("#pendingCurrencyChange").waitFor({ state: "hidden" });
   assert.deepEqual(actions, ["preview", "preview", "confirm", "cancel"]);
   assert.equal(await page.locator("#budgetCurrency").innerText(), "THB");
   assert.equal(await page.locator("#travelCurrencySummary").innerText(), "INR");
+});
+
+test("budget currency can move a scheduled switch into this month without losing it on dismiss", async t => {
+  const user = { base_currency: "THB", display_currency_follows_base: true, monthly_budget_amount: 45000,
+    travel_currency: "INR", timezone: "Asia/Bangkok", interface_language: "ru", can_switch_currency_now: true,
+    pending_currency_change: { id: "feb", to: "USD", amount: 1300, month: "2027-02" } };
+  const preview = { id: "jan", from: "THB", to: "USD", month: "2027-01", timezone: user.timezone,
+    currentBudget: 45500, regularBudget: 45000, rate: 1 / 35, suggestedBudget: 1285.71, weeklyBudget: 200,
+    immediate: true, replacesId: "feb", currentTopups: 14.29, currentSpent: 35 };
+  const actions = [];
+  let historyReads = 0;
+  const page = await openApp(t, { query: "view=settings", api: async (path, route) => {
+    if (path === "/api/dashboard") {
+      await route.fulfill({ json: { user, snapshot: { baseCurrency: user.base_currency,
+        monthlyBudget: user.monthly_budget_amount, display: {} } } });
+      return true;
+    }
+    if (path === "/api/expenses") historyReads++;
+    if (!path.startsWith("/api/settings/")) return false;
+    const body = route.request().postDataJSON();
+    actions.push(body);
+    if (path.endsWith("/preview")) {
+      await route.fulfill({ json: preview });
+    } else {
+      Object.assign(user, { pending_currency_change: null, base_currency: "USD",
+        monthly_budget_amount: body.amount, can_switch_currency_now: false });
+      await route.fulfill({ json: { ...preview, amount: body.amount } });
+    }
+    return true;
+  } });
+  await page.clock.setFixedTime(new Date("2026-12-31T19:00:00Z"));
+  await Promise.all([page.waitForResponse(r => r.url().includes("/api/expenses")), page.locator('[data-tab="history"]').click()]);
+  await page.locator('[data-tab="settings"]').click();
+  await page.locator("#moveCurrencyChange").click();
+  await page.locator("#currencyChangePreview").waitFor();
+  assert.match(await page.locator("#currencyChangePreview").innerText(), /1 января 2027.*Asia\/Bangkok/);
+  assert.match(await page.locator("#currencyChangePreview").innerText(), /1 февраля 2027/);
+  assert.match(await page.locator("#currencyChangePreview").innerText(), /35,00 USD.*14,29 USD/);
+  assert.equal(await page.locator("#newCurrencyBudget").inputValue(), "1300");
+  await page.locator("#dismissCurrencyChange").click();
+  assert.match(await page.locator("#pendingCurrencyChange").innerText(), /1 февраля 2027/);
+  assert.equal(actions.length, 1);
+  await page.locator("#moveCurrencyChange").click();
+  await page.locator("#currencyChangePreview").waitFor();
+  await page.locator("#newCurrencyBudget").fill("1350");
+  await page.locator("#confirmCurrencyChange").click();
+  await page.locator("#budgetCurrency").getByText("USD").waitFor();
+  await page.waitForFunction(() => !document.querySelector("#baseCurrencyInput").disabled);
+  assert.equal(await page.locator("#pendingCurrencyChange").isVisible(), false);
+  assert.equal(await page.locator("#travelCurrencySummary").innerText(), "INR");
+  assert.equal(historyReads, 2);
+  const move = { telegramUserId: "1", currency: "USD", immediate: true, pendingId: "feb" };
+  assert.deepEqual(actions, [move, move, { telegramUserId: "1", id: "jan", amount: 1350 }]);
+});
+
+test("budget currency defaults to this month and allows scheduling next month", async t => {
+  const actions = [];
+  const page = await openApp(t, { query: "view=settings", api: async (path, route) => {
+    if (path === "/api/dashboard") {
+      const user = { base_currency: "USD", timezone: "Asia/Bangkok", interface_language: "en", can_switch_currency_now: true };
+      await route.fulfill({ json: { user, snapshot: { monthlyBudget: 1000, display: {} } } });
+      return true;
+    }
+    if (!path.endsWith("/currency-change/preview")) return false;
+    const body = route.request().postDataJSON();
+    actions.push(body);
+    await route.fulfill({ json: { id: "quote", from: "USD", to: "THB", timezone: "Asia/Bangkok",
+      month: body.immediate ? "2026-11" : "2026-12", immediate: Boolean(body.immediate),
+      currentBudget: 1000, regularBudget: 1000, rate: 35, suggestedBudget: 35000, currentSpent: 0, currentTopups: 0 } });
+    return true;
+  } });
+  await page.locator("#baseCurrencyPicker summary").click();
+  await page.locator("#baseCurrencyInput").selectOption("THB");
+  await page.locator("#currencyChangePreview").waitFor();
+  assert.match(await page.locator("#currencyChangeDate").innerText(), /November 1/);
+  assert.doesNotMatch(await page.locator("#currencyChangePreview").innerText(), /top-ups/);
+  await page.locator("#newCurrencyBudget").fill("36000");
+  await page.locator("#toggleCurrencyMonth").click();
+  await page.locator("#currencyChangeDate").getByText(/December 1/).waitFor();
+  assert.equal(await page.locator("#newCurrencyBudget").inputValue(), "36000");
+  assert.deepEqual(actions, [{ telegramUserId: "1", currency: "THB", immediate: true },
+    { telegramUserId: "1", currency: "THB" }]);
+});
+
+test("budget currency offers next month when current amounts cannot be converted and refreshes a stale preview", async t => {
+  const user = { base_currency: "USD", timezone: "Asia/Bangkok", interface_language: "en", can_switch_currency_now: true };
+  const page = await openApp(t, { query: "view=settings", api: async (path, route) => {
+    if (path === "/api/dashboard") {
+      await route.fulfill({ json: { user, snapshot: { monthlyBudget: 1000, display: {} } } });
+      return true;
+    }
+    if (!path.endsWith("/currency-change/preview")) return false;
+    if (!route.request().postDataJSON().immediate) {
+      await route.fulfill({ json: { id: "quote", from: "USD", to: "THB", timezone: "Asia/Bangkok",
+        month: "2026-12", currentBudget: 1000, regularBudget: 1000, rate: 35, suggestedBudget: 35000 } });
+    } else if (!user.currency_history) {
+      user.currency_history = [];
+      await route.fulfill({ status: 409, json: { error: "currency_conversion_unavailable" } });
+    } else {
+      user.can_switch_currency_now = false;
+      user.currency_history.push({ month: "2026-11" });
+      await route.fulfill({ status: 409, json: { error: "currency_preview_stale" } });
+    }
+    return true;
+  } });
+  const selectCurrency = async () => {
+    await page.locator("#baseCurrencyPicker summary").click();
+    await page.locator("#baseCurrencyInput").selectOption("THB");
+  };
+  await selectCurrency();
+  await page.locator("#currencyChangePreview").waitFor();
+  assert.match(await page.locator("#currencyChangePreview").innerText(), /December 1.*too small or too large/s);
+  await page.locator("#dismissCurrencyChange").click();
+  await Promise.all([page.waitForResponse(r => r.url().includes("/api/dashboard")), selectCurrency()]);
+  await page.waitForFunction(() => !document.querySelector("#baseCurrencyInput").disabled);
+  await selectCurrency();
+  await page.locator("#currencyChangePreview").waitFor();
+  assert.match(await page.locator("#currencyChangePreview").innerText(), /already switched/);
 });
 
 test("a missing currency quote leaves a later settings autosave in the current currency", async t => {

@@ -668,7 +668,10 @@ document.querySelectorAll("[data-tab]").forEach((button) => {
 document.querySelector("#settingsForm")?.addEventListener("submit", (event) => event.preventDefault());
 const budgetCurrencyPicker = createBudgetCurrencyPicker({
   api, telegramUserId, currentUser: () => dashboardState?.user, language: () => currentLanguage,
-  t, showToast, refresh: loadDashboard
+  t, showToast, refresh: async () => {
+    await loadDashboard();
+    if (historyLoader.hasStarted()) await loadHistory();
+  }
 });
 document.querySelector("#dailyReminderInput").addEventListener("change", event => {
   document.querySelector("#dailyReminderHour").disabled = !event.target.checked;

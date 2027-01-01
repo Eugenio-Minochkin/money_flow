@@ -400,6 +400,7 @@ function handleBudgetReserveQuery(state, sql, params) {
   if (["BEGIN", "COMMIT", "ROLLBACK"].includes(sql)) return { rows: [] };
 
   if (sql.startsWith("SELECT * FROM users WHERE telegram_user_id")) return { rows: [state.user] };
+  if (sql.startsWith("SELECT base_currency FROM users WHERE telegram_user_id")) return { rows: [state.user] };
   if (sql.startsWith("SELECT * FROM users WHERE id")) return { rows: [state.user] };
 
   if (sql.includes("UPDATE users u") && sql.includes("existing_user AS MATERIALIZED")) {

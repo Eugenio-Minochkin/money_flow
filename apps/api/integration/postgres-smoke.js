@@ -2593,6 +2593,182 @@ test("December THB → January USD is cancellable, idempotent and scoped to the 
   assert.equal((await ledger.getUserByTelegramId(id + 1, after)).base_currency, other.base_currency);
 });
 
+test("January 1 can move a February switch forward after a payment without changing December", async () => {
+  const id = 990263;
+  const user = await createSmokeUser(id);
+  const december = new Date("2026-12-31T20:59:59Z");
+  const now = new Date("2026-12-31T21:01:00Z");
+  const rates = { USD: { THB: 35 }, source: "fixture" };
+  const ledger = createRepository(pool, { exchangeRates: { ratesFor: async () => rates } });
+  await ledger.updateUserSettings(id, {
+    baseCurrency: "THB", displayCurrency: "USD", timezone: "Europe/Moscow"
+  }, december);
+  await ledger.updateTravelCurrency(id, "INR");
+  await saveExpense(user.id, id, { amount: 700, spent_at: december.toISOString() });
+  await ledger.updateMonthlyBudget(id, 49000, now, "THB");
+  const plan = await ledger.createPlannedExpense(id, {
+    amount: 350, currency: "THB", description: "Pass", category_slug: "transport", recurrence: "monthly", due_day: 1
+  }, now);
+  await ledger.payPlannedExpenseForTelegramUser(plan.id, id, now, { occurrenceDate: "2027-01-01" });
+  const scheduled = await ledger.previewCurrencyChange(id, "USD", now);
+  assert.equal(scheduled.month, "2027-02");
+  await ledger.confirmCurrencyChange(id, { id: scheduled.id, amount: 1400 }, now);
+  const before = await ledger.dashboard(id, now);
+  assert.equal(before.plannedMonthSummary.paid, 350);
+  const move = { immediate: true, pendingId: scheduled.id };
+  const preview = await ledger.previewCurrencyChange(id, "USD", now, move);
+  assert.equal(before.user.can_switch_currency_now, true);
+  assert.equal(preview.month, "2027-01");
+  assert.equal(preview.currentSpent, 10);
+  assert.equal(preview.replacesId, scheduled.id);
+  assert.equal((await ledger.dashboard(id, now)).user.pending_currency_change.id, scheduled.id);
+  rates.USD.THB = 40;
+  const confirm = { id: preview.id, amount: 1400 };
+  const results = await Promise.all([1, 2].map(() => ledger.confirmCurrencyChange(id, confirm, now)));
+  assert.ok(results.every(result => result.immediate));
+  const january = await ledger.dashboard(id, now);
+  assert.equal(january.user.pending_currency_change, null);
+  assert.equal(january.user.currency_history.length, 1);
+  assert.equal(january.user.can_switch_currency_now, false);
+  assert.equal(january.user.travel_currency, "INR");
+  assert.equal(january.snapshot.baseCurrency, "USD");
+  assert.equal(january.snapshot.monthlyBudget, 1400);
+  assert.equal(january.snapshot.month, 10);
+  assert.equal(january.snapshot.week, 20); // Weekly pace excludes the planned payment.
+  assert.equal(january.plannedMonthSummary.paid, 10);
+  assert.equal(january.plannedMonthSummary.remaining, 0);
+  assert.ok(january.snapshot.dayPlanLimit > 0 && january.snapshot.dayPlanLimit < 50);
+  const [payment] = await ledger.listExpensesForTelegramUser(id, { fromDate: "2027-01-01", toDate: "2027-01-01", now });
+  assert.equal(payment.currency_original, "THB");
+  assert.equal(Number(payment.amount_original), 350);
+  assert.equal(payment.base_currency, "USD");
+  assert.equal(Number(payment.amount_base), 10);
+  const past = await ledger.dashboard(id, december);
+  assert.equal(past.snapshot.month, 700);
+  assert.equal(past.snapshot.baseCurrency, "THB");
+  assert.equal(past.snapshot.monthlyBudget, 45000);
+  await assert.rejects(ledger.previewCurrencyChange(id, "THB", now, { immediate: true }), { code: "currency_preview_stale" });
+  assert.equal((await ledger.previewCurrencyChange(id, "THB", now)).month, "2027-02");
+});
+
+test("current-month quotes expire at local midnight on the 4th and cannot replace a cancelled schedule", async () => {
+  const id = 990264;
+  await createSmokeUser(id);
+  const now = new Date("2027-01-03T16:59:59Z"); // Bangkok
+  const late = new Date("2027-01-03T17:00:00Z");
+  const ledger = createRepository(pool, { exchangeRates: { ratesFor: async () => ({ USD: { THB: 35 } }) } });
+  const scheduled = await ledger.previewCurrencyChange(id, "USD", now);
+  await ledger.confirmCurrencyChange(id, { id: scheduled.id, amount: 1200 }, now);
+  await assert.rejects(ledger.previewCurrencyChange(id, "USD", now, { immediate: true }), { code: "currency_change_pending" });
+  const move = { immediate: true, pendingId: scheduled.id };
+  const preview = await ledger.previewCurrencyChange(id, "USD", now, move);
+  const confirm = { id: preview.id, amount: 1250 };
+  await assert.rejects(ledger.confirmCurrencyChange(id, confirm, late), { code: "currency_preview_stale" });
+  assert.equal((await ledger.dashboard(id, late)).user.pending_currency_change.id, scheduled.id);
+  await ledger.cancelCurrencyChange(id, scheduled.id, now);
+  await assert.rejects(ledger.confirmCurrencyChange(id, confirm, now), { code: "currency_preview_stale" });
+  await assert.rejects(ledger.previewCurrencyChange(id, "USD", now, move), { code: "currency_preview_stale" });
+  await assert.rejects(ledger.previewCurrencyChange(id, "USD", late, { immediate: true }), { code: "currency_preview_stale" });
+  assert.equal((await ledger.dashboard(id, late)).user.can_switch_currency_now, false);
+  assert.equal((await ledger.previewCurrencyChange(id, "USD", late)).month, "2027-02");
+});
+
+test("January 3 reprices current spending and top-ups once, keeping the original USD and rejecting stale totals", async () => {
+  const id = 990265;
+  const user = await createSmokeUser(id);
+  const first = new Date("2027-01-01T04:00:00Z");
+  const now = new Date("2027-01-03T04:00:00Z");
+  const rates = { USD: { THB: 40 }, source: "fixture" };
+  const ledger = createRepository(pool, { exchangeRates: { ratesFor: async () => rates } });
+  await ledger.setCurrentMonthBudget(id, { amount: 14000, isPartialMonth: true }, first);
+  await ledger.setMonthBaseline(id, { amount: 70 }, first);
+  const topup = await ledger.createBudgetTopupDraft(user.id, "topup", {
+    month_key: "2027-01", local_date: "2027-01-01", amount: 350, currency: "THB", occurred_at: first.toISOString()
+  }, first);
+  await ledger.confirmBudgetTopupDraft(topup.id, id, first);
+  const draft = await ledger.createDraft(user.id, "test", [
+    expenseItem({ currency: "USD", amount: 5, spent_at: first.toISOString() })
+  ]);
+  await ledger.saveDraftAsExpense(draft.id, id, { now: first });
+  rates.USD.THB = 35;
+  const quote = () => ledger.previewCurrencyChange(id, "USD", now, { immediate: true });
+  const old = await quote();
+  assert.equal(old.currentSpent, 7);
+  assert.equal(old.currentTopups, 10);
+  const extra = await ledger.createDraft(user.id, "test", [expenseItem({ amount: 35, spent_at: now.toISOString() })]);
+  await ledger.saveDraftAsExpense(extra.id, id, { now });
+  await assert.rejects(ledger.confirmCurrencyChange(id, { id: old.id, amount: 1100 }, now), { code: "currency_preview_stale" });
+  assert.equal((await ledger.dashboard(id, now)).snapshot.month, 305);
+  const preview = await quote();
+  assert.equal(preview.currentSpent, 8);
+  await ledger.confirmCurrencyChange(id, { id: preview.id, amount: 1100 }, now);
+  const january = await ledger.dashboard(id, now);
+  assert.equal(january.snapshot.month, 8);
+  assert.equal(january.snapshot.monthlyBudget, 1110);
+  assert.equal(january.currentMonthBudget.topupsTotal, 10);
+  assert.equal(january.currentMonthBudget.topups[0].currency_original, "THB");
+  assert.equal(january.currentMonthBudget.topups[0].base_currency, "USD");
+  assert.equal((await ledger.dashboard(id, new Date("2027-02-01T04:00:00Z"))).snapshot.monthlyBudget, 1100);
+});
+
+test("writes prepared in THB cannot replace USD plans, budget or daily limit after an immediate switch", async () => {
+  const id = 990266;
+  const user = await createSmokeUser(id);
+  const now = new Date("2027-01-02T10:00:00Z");
+  const rates = { USD: { THB: 35 } };
+  const ledger = createRepository(pool, { exchangeRates: { ratesFor: async () => rates } });
+  const plan = { amount: 350, currency: "THB", description: "Pass", category_slug: "transport", recurrence: "monthly", due_day: 4 };
+  const existing = await ledger.createPlannedExpense(id, plan, now);
+  const preview = await ledger.previewCurrencyChange(id, "USD", now, { immediate: true });
+  const paused = Promise.withResolvers();
+  const resume = Promise.withResolvers();
+  let waiting = 0;
+  const wait = async () => {
+    if (++waiting === 5) paused.resolve();
+    await resume.promise;
+    return rates;
+  };
+  const slow = createRepository({
+    connect: () => pool.connect(),
+    async query(sql, params) {
+      if (sql.includes("INSERT INTO daily_budget_snapshots")) await wait();
+      return pool.query(sql, params);
+    }
+  }, { exchangeRates: { ratesFor: wait } });
+  const input = { ...plan, amount: 20, currency: "USD" };
+  const results = Promise.allSettled([
+    slow.createPlannedExpense(id, input, now), slow.updatePlannedExpense(id, existing.id, input, now),
+    slow.setCurrentMonthBudget(id, input, now), slow.setMonthBaseline(id, input, now), slow.dashboard(id, now)
+  ]);
+  await paused.promise;
+  try {
+    await ledger.confirmCurrencyChange(id, { id: preview.id, amount: 1200 }, now);
+  } finally {
+    resume.resolve();
+  }
+  const outcomes = await results;
+  assert.deepEqual(outcomes.map(row => row.reason?.code), [
+    "planned_expense_changed_retry", "planned_expense_changed_retry", "currency_preview_stale", "currency_preview_stale", undefined
+  ]);
+  const dashboard = await ledger.dashboard(id, now);
+  assert.equal(dashboard.snapshot.monthlyBudget, 1200);
+  assert.equal(dashboard.snapshot.month, 0);
+  assert.ok(dashboard.snapshot.dayPlanLimit < 50);
+  assert.equal(dashboard.plannedMonthSummary.remaining, 10);
+  assert.equal(dashboard.user.id, user.id);
+});
+
+test("a switch never rounds a positive opening balance to zero", async () => {
+  const id = 990267;
+  await createSmokeUser(id);
+  const now = new Date("2027-01-02T10:00:00Z");
+  const ledger = createRepository(pool, { exchangeRates: { ratesFor: async () => ({ USD: { THB: 35 } }) } });
+  await ledger.setMonthBaseline(id, { amount: 0.1, currency: "THB" }, now);
+  await assert.rejects(ledger.previewCurrencyChange(id, "USD", now, { immediate: true }),
+    { code: "currency_conversion_unavailable" });
+  assert.equal((await ledger.previewCurrencyChange(id, "USD", now)).month, "2027-02");
+});
+
 test("currency previews fail closed on missing rates, stale terms and active reserve templates", async () => {
   const id = 990261;
   await createSmokeUser(id);

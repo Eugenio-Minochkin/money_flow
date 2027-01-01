@@ -1,5 +1,5 @@
 import {
-  applyDueCurrencyChange, budgetAt, budgetRate, budgetRates, currencyChangeMethods, inReportCurrency, planAt, withLockedUser
+  applyDueCurrencyChange, budgetAt, budgetRate, budgetRates, canSwitchCurrencyNow, currencyChangeMethods, inReportCurrency, planAt, withLockedUser
 } from "./budgetCurrency.js";
 import { calculateBudgetSnapshot } from "../../../packages/shared/src/budget.js";
 import crypto from "node:crypto";
@@ -1463,15 +1463,16 @@ export function createRepository(pool, options = {}) {
         `INSERT INTO monthly_budget_overrides (
            user_id, month_key, budget_amount_base, source, is_partial_month, updated_at
          )
-         VALUES ($1, $2, $3, $4, $5, $6)
+         SELECT id, $2, $3, $4, $5, $6 FROM users WHERE id = $1 AND base_currency = $7 FOR SHARE
          ON CONFLICT (user_id, month_key)
          DO UPDATE SET budget_amount_base = EXCLUDED.budget_amount_base,
                        source = EXCLUDED.source,
                        is_partial_month = EXCLUDED.is_partial_month,
                        updated_at = EXCLUDED.updated_at
          RETURNING *`,
-        [user.id, monthKey(now, timeZone), moneyAmounts.amountBase, input.source ?? "manual", input.isPartialMonth === true, now]
+        [user.id, monthKey(now, timeZone), moneyAmounts.amountBase, input.source ?? "manual", input.isPartialMonth === true, now, moneyAmounts.baseCurrency]
       );
+      if (!result.rows.length) throw codedError("Currency changed", "currency_preview_stale");
       await updateOpenReserveBudget(pool, user.id, moneyAmounts.amountBase);
       if (input.completeOnboarding) await this.setOnboardingStep(telegramUserId, "completed");
       await invalidateDailyBudgetSnapshot(pool, user.id, now, resolveUserTimeZone(user));
@@ -1479,19 +1480,20 @@ export function createRepository(pool, options = {}) {
     },
 
     async setMonthBaseline(telegramUserId, input, now = new Date()) {
-      const user = await this.getUserByTelegramId(telegramUserId);
+      const user = await this.getUserByTelegramId(telegramUserId, now);
       if (!user) return null;
       const moneyAmounts = await buildMoneyAmounts(exchangeRates, input.amount, input.currency ?? user.base_currency, now, user);
       const result = await pool.query(
         `INSERT INTO month_baselines (user_id, month_key, amount_base, source_text, updated_at)
-         VALUES ($1, $2, $3, $4, now())
+         SELECT id, $2, $3, $4, now() FROM users WHERE id = $1 AND base_currency = $5 FOR SHARE
          ON CONFLICT (user_id, month_key)
          DO UPDATE SET amount_base = EXCLUDED.amount_base,
                        source_text = EXCLUDED.source_text,
                        updated_at = now()
          RETURNING *`,
-        [user.id, monthKey(now, userTimezone(user)), moneyAmounts.amountBase, input.sourceText ?? null]
+        [user.id, monthKey(now, userTimezone(user)), moneyAmounts.amountBase, input.sourceText ?? null, moneyAmounts.baseCurrency]
       );
+      if (!result.rows.length) throw codedError("Currency changed", "currency_preview_stale");
       await this.setOnboardingStep(telegramUserId, "completed");
       await invalidateDailyBudgetSnapshot(pool, user.id, now, resolveUserTimeZone(user));
       return result.rows[0] ?? null;
@@ -4441,7 +4443,8 @@ export function createRepository(pool, options = {}) {
            user_id, amount, currency, amount_base, description, category_slug, tags,
            recurrence, due_day, due_days, weekday, due_date, active
          )
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, true)
+         SELECT id, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, true
+         FROM users WHERE id = $1 AND base_currency = $13 FOR SHARE
          RETURNING *`,
         [
           user.id,
@@ -4455,11 +4458,13 @@ export function createRepository(pool, options = {}) {
           planned.due_day,
           planned.due_days,
           planned.weekday,
-          planned.due_date
+          planned.due_date,
+          moneyAmounts.baseCurrency
         ]
       );
-      const row = result.rows[0] ?? null;
-      if (row) await this.recordAppEvent(row.user_id ?? user.id, "planned_expense_created", { source: "miniapp" });
+      const row = result.rows[0];
+      if (!row) throw codedError("Currency changed", "planned_expense_changed_retry");
+      await this.recordAppEvent(row.user_id ?? user.id, "planned_expense_created", { source: "miniapp" });
       return row;
     },
 
@@ -4507,7 +4512,13 @@ export function createRepository(pool, options = {}) {
       const client = await pool.connect?.();
       let row;
       try {
-        if (client) await client.query("BEGIN");
+        if (client) {
+          await client.query("BEGIN");
+          const owner = await client.query("SELECT base_currency FROM users WHERE telegram_user_id = $1 FOR SHARE", [telegramUserId]);
+          if (owner.rows[0]?.base_currency !== moneyAmounts.baseCurrency) {
+            throw codedError("Currency changed", "planned_expense_changed_retry");
+          }
+        }
         row = (await updatePlan(client ?? pool)).rows[0] ?? null;
         if (client && row) {
           // UPDATE holds the same plan lock as Link. A separate read sees any
@@ -5116,7 +5127,7 @@ export function createRepository(pool, options = {}) {
         () => dashboardAnalytics(pool, user, topCategories, snapshot, now, calculationTimeZone)
       );
       return {
-        user,
+        user: { ...user, can_switch_currency_now: canSwitchCurrencyNow(user, now) },
         currentMonthBudget: currentBudget,
         reserveInstance,
         reserveTemplate: reserveData.reserveTemplateResult.rows[0] ?? null,
@@ -5299,11 +5310,11 @@ async function getOrCreateDailyBudgetSnapshot(pool, user, now, input) {
   const dayBudgetDisplay = Number(snapshot.display?.safeToSpendPerDay ?? snapshot.display?.dayPlanLimit ?? 0);
   const inserted = await pool.query(
     `INSERT INTO daily_budget_snapshots (user_id, day_key, budget_amount_base, budget_display_amount)
-     VALUES ($1, $2, $3, $4)
+     SELECT id, $2, $3, $4 FROM users WHERE id = $1 AND base_currency = $5 FOR SHARE
      ON CONFLICT (user_id, day_key)
      DO UPDATE SET budget_amount_base = daily_budget_snapshots.budget_amount_base
      RETURNING budget_amount_base, budget_display_amount`,
-    [user.id, dayKey, dayBudgetBase, dayBudgetDisplay]
+    [user.id, dayKey, dayBudgetBase, dayBudgetDisplay, user.base_currency]
   );
   return {
     budgetAmountBase: Number(inserted.rows[0]?.budget_amount_base ?? dayBudgetBase),
