@@ -814,7 +814,7 @@ async function route(req, res) {
     try {
       plannedExpense = await repository.createPlannedExpense(auth.telegramUserId, body.plannedExpense);
     } catch (error) {
-      if (error.code === "reserve_conflicts_with_planned_change") {
+      if (["reserve_conflicts_with_planned_change", "planned_expense_changed_retry"].includes(error.code)) {
         return sendJson(res, 409, { error: error.code });
       }
       throw error;
@@ -890,7 +890,8 @@ async function route(req, res) {
         if (!plannedExpense) return sendJson(res, 404, { error: "planned_expense_not_found" });
         return sendJson(res, 200, { plannedExpense });
       } catch (error) {
-        if (error.code === "reserve_conflicts_with_planned_change" || error.code === "planned_schedule_linked") {
+        if (error.code === "reserve_conflicts_with_planned_change" || error.code === "planned_schedule_linked"
+          || error.code === "planned_expense_changed_retry") {
           return sendJson(res, 409, { error: error.code });
         }
         throw error;
@@ -911,7 +912,9 @@ async function route(req, res) {
     try {
       const action = currencyChange[1];
       const result = action === "preview"
-        ? await repository.previewCurrencyChange(auth.telegramUserId, body.currency)
+        ? await repository.previewCurrencyChange(auth.telegramUserId, body.currency, new Date(), {
+          immediate: body.immediate, pendingId: body.pendingId
+        })
         : action === "confirm"
           ? await repository.confirmCurrencyChange(auth.telegramUserId, { id: body.id, amount: body.amount })
           : await repository.cancelCurrencyChange(auth.telegramUserId, body.id);
@@ -921,7 +924,8 @@ async function route(req, res) {
       if (["unsupported_currency", "invalid_currency_budget"].includes(error.code)) {
         return sendJson(res, 400, { error: error.code });
       }
-      if (["currency_preview_stale", "currency_change_pending", "reserve_blocks_base_currency_change", "exchange_rate_unavailable"].includes(error.code)) {
+      if (["currency_preview_stale", "currency_change_pending", "reserve_blocks_base_currency_change",
+        "currency_conversion_unavailable", "exchange_rate_unavailable"].includes(error.code)) {
         return sendJson(res, 409, { error: error.code });
       }
       throw error;
@@ -981,7 +985,7 @@ async function route(req, res) {
         isPartialMonth: true
       });
     } catch (error) {
-      if (error.code === "reserve_conflicts_with_budget_change") {
+      if (["reserve_conflicts_with_budget_change", "currency_preview_stale"].includes(error.code)) {
         return sendJson(res, 409, { error: error.code, details: error.details });
       }
       throw error;

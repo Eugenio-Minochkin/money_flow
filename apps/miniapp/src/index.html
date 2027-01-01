@@ -440,6 +440,9 @@
                 </details>
                 <section class="currency-change hidden" id="currencyChangePreview" aria-live="polite">
                   <strong id="currencyChangeDate"></strong>
+                  <button type="button" class="ghost-button" id="toggleCurrencyMonth"></button>
+                  <small class="settings-hint" id="currencyChangeRule"></small>
+                  <p id="currencyChangeReplacement"></p>
                   <p id="currencyChangeCurrent"></p>
                   <label>
                     <span id="newCurrencyLabel"></span>
@@ -449,15 +452,16 @@
                   <ul>
                     <li id="currencyChangePlans"></li>
                     <li id="currencyChangeLimits"></li>
-                    <li data-i18n="change.history"></li>
-                    <li data-i18n="change.reserve"></li>
+                    <li id="currencyChangeHistory"></li>
+                    <li id="currencyChangeReserve" data-i18n="change.reserve"></li>
                   </ul>
                   <button type="button" class="primary-button" id="confirmCurrencyChange"></button>
                   <button type="button" class="ghost-button" id="dismissCurrencyChange" data-i18n="change.dismiss">Keep current budget</button>
                 </section>
                 <section class="currency-change hidden" id="pendingCurrencyChange" aria-live="polite">
                   <strong id="currencyChangeScheduled"></strong>
-                  <small class="settings-hint" data-i18n="change.until"></small>
+                  <small class="settings-hint" id="currencyChangeUntil"></small>
+                  <button type="button" class="primary-button" id="moveCurrencyChange" data-i18n="change.move">Switch from the start of this month</button>
                   <button type="button" class="ghost-button" id="cancelCurrencyChange" data-i18n="change.cancel">Cancel switch</button>
                 </section>
                 <details class="currency-picker" id="displayCurrencyPicker" name="currencies">

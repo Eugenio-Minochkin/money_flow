@@ -3818,8 +3818,8 @@ test("creates and lists planned expenses", async () => {
     const query = String(_sql);
     queries.push({ sql: query, params });
     if (query.includes("INSERT INTO planned_expenses")) {
-      assert.match(String(_sql), /VALUES \(\$1, \$2, \$3, \$4, \$5, \$6, \$7, \$8, \$9, \$10, \$11, \$12, true\)/);
-      assert.equal(params.length, 12);
+      assert.equal(params.length, 13);
+      assert.equal(params[12], "THB");
       return { rows: [{ id: "5", user_id: "5", description: params[4], recurrence: params[7] }] };
     }
     if (query.includes("INSERT INTO app_events")) return { rows: [], rowCount: 1 };
@@ -3842,7 +3842,7 @@ test("creates and lists planned expenses", async () => {
   assert.equal(created.description, "ChatGPT");
   assert.equal(planned[0].recurrence, "monthly");
   const createQuery = queries.find((query) => query.sql.includes("INSERT INTO planned_expenses"));
-  assert.match(createQuery.sql, /VALUES \(\$1, \$2, \$3, \$4, \$5, \$6, \$7, \$8, \$9, \$10, \$11, \$12, true\)/);
+  assert.match(createQuery.sql, /\$12, true\s+FROM users WHERE id = \$1 AND base_currency = \$13 FOR SHARE/);
   assert.ok(!queries.some((query) => query.sql.includes("DELETE FROM daily_budget_snapshots")));
   const event = queries.find((query) => query.sql.includes("INSERT INTO app_events"));
   assert.deepEqual(event.params, ["5", "planned_expense_created", JSON.stringify({ source: "miniapp" })]);

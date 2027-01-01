@@ -182,7 +182,7 @@ test("plan edits cannot orphan a linked occurrence or change its payment key", a
   const client = {
     async query(sql) {
       statements.push(sql);
-      if (sql.startsWith("SELECT * FROM users")) return { rows: [user] };
+      if (sql.startsWith("SELECT * FROM users") || sql.startsWith("SELECT base_currency FROM users")) return { rows: [user] };
       if (sql.startsWith("UPDATE planned_expenses")) return { rows: [planned] };
       if (sql.includes("FROM planned_expense_payments") && sql.includes("linked_existing")) {
         return { rows: [{ occurrence_date: "2026-07-16", paid_key: "2026-07" }] };
