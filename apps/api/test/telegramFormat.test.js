@@ -17,12 +17,12 @@ test("today distinguishes the remaining daily allowance from the monthly pace", 
   assert.match(formatTotals("/today", { ...data, dayOverrun: 10 }, { language: "en" }), /10 THB/);
 });
 
-test("a compact receipt keeps daily and monthly balances and retains warnings", () => {
-  const options = { compact: true, language: "ru", expenses: [{ description: "Кофе", amount: 120, currency: "THB" }] };
+test("a single regular expense keeps the full summary and reserve warnings", () => {
+  const options = { language: "ru", expenses: [{ description: "Кофе", amount: 120, currency: "THB" }] };
   const snapshot = { baseCurrency: "THB", dayRemaining: 300, freeRemaining: 900, monthlyBudget: 1000, forecastMonthTotal: 950 };
   const text = formatSavedSummary(120, snapshot, options);
-  assert.match(text, /Кофе.*120 THB[\s\S]+Сегодня.*300 THB[\s\S]+Месяц.*900 THB/);
-  assert.ok(text.split("\n").length <= 5);
+  assert.match(text, /Кофе.*120 THB[\s\S]+Сегодня[\s\S]+300 THB[\s\S]+Месяц[\s\S]+900 THB/);
+  assert.match(text, /Прогноз[\s\S]+Ниже бюджета на <b>50 THB<\/b>/);
   assert.match(formatSavedSummary(120, { ...snapshot, forecastMonthTotal: 1200 }, options), /Прогноз/);
   assert.match(formatSavedSummary(120, { ...snapshot, reserve: { forecast: { eatenAmount: 25, savedAmount: 75 } } }, options), /75 THB/);
 });
