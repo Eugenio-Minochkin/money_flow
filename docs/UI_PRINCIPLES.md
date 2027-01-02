@@ -10,6 +10,8 @@ Telegram capture replies must reflect the saved financial state: a delivery fail
 
 In the Telegram HTML Widget for one saved expense, place the saved badge above the name and highlight the amount in a green pill. Fit the name and amount on one line when space allows. Each editable value opens its prompt in chat. Show categories as one wrapping list with the current choice marked. Use the Mini App's category icons in the list and beside the selected category when collapsed. Give day and month separate blocks with spending, limits, remaining amounts, and percentages when a limit is set. Keep the forecast collapsed by default and use the same disclosure icon for it and the category. Keep text legible in both themes. Center the delete button and its confirmation actions. Use the shared deletion notice with the trash icon after confirming. If the widget cannot be sent or Telegram explicitly rejects it, show the classic saved summary with the category, edit, delete, and Mini App buttons.
 
+In the classic text reply, keep Today, Month and Forecast visible whenever budget data is available. If the display currency matches the budget currency, omit only the duplicate monthly estimate.
+
 ## Dashboard
 
 - Home keeps the daily balance, calculation disclosure, purchase estimate and a session-only mask for displayed balances in the same card. The mask is for visual discretion. Editors and explicit calculations still show amounts. Omit duplicate amounts in the same currency.

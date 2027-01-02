@@ -1810,7 +1810,7 @@ function savedExpenseReceiptOptions(expenses, snapshot, language) {
 
 function savedCaptureResult({ expenses = [], dashboardSnapshot, planLink }, miniAppUrl, telegramUserId, language) {
   const total = expenses.reduce((sum, expense) => sum + Number(expense.amount_base ?? 0), 0);
-  const text = formatSavedSummary(total, dashboardSnapshot, { language, expenses, compact: !planLink });
+  const text = formatSavedSummary(total, dashboardSnapshot, { language, expenses });
   if (expenses.length !== 1) return { text, replyMarkup: appKeyboard(miniAppUrl, telegramUserId, language) };
   const replyMarkup = savedExpenseKeyboard(expenses[0].id, miniAppUrl, telegramUserId, language);
   if (!planLink) return { text, replyMarkup, ...savedExpenseReceiptOptions(expenses, dashboardSnapshot, language) };

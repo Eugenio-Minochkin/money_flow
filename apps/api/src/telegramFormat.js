@@ -149,18 +149,6 @@ export function formatSavedSummary(total, snapshot, options = {}) {
   const risk = snapshot.reserve?.forecast?.eatenAmount > 0
     ? `⚠️ ${language === "en" ? "At this pace the reserve will have" : "При таком темпе в резерве останется"} ${formatMoney(snapshot.reserve.forecast.savedAmount, currency, language)}`
     : null;
-  if (options.compact && options.expenses?.length === 1 && !recovery && forecastPlanDelta <= 0
-      && !plannedToday && !largeToday && !dayOverrun && snapshot.freeRemaining >= 0
-      && !travelMonthEquivalent(snapshot, language).length && !snapshot.reserve?.eatenAmount
-      && (options.expenses[0].budget_impact ?? "regular") === "regular") {
-    return [
-      `✅ <b>${t(language, "savedExpense")}:</b> ${savedLines}`,
-      `<b>${t(language, "today")}</b> · ${remainingLine}`,
-      `<b>${t(language, "month")}</b> · ${t(language, "free")}: <b>${formatMoney(snapshot.freeRemaining, currency, language)}</b>`,
-      `<b>${t(language, "spent")}:</b> ${formatMoney(snapshot.month, currency, language)} / ${formatMoney(snapshot.monthlyBudget, currency, language)}${progress}`,
-      risk
-    ].filter(Boolean).join("\n");
-  }
 
   const lines = [
     `✅ <b>${t(language, "savedExpense")}:</b>`,

@@ -1312,7 +1312,7 @@ test("saved expense widget replaces the Smart Save loader only after confirmed d
     if (terminalMethod) assert.equal(calls[2].messageId, 20);
     if (delivery === "rejected") {
       assert.match(calls[2].text, /Записал/);
-      assert.match(calls[2].text, /Сегодня[\s\S]+Месяц/);
+      assert.match(calls[2].text, /Сегодня[\s\S]+Обычные:[\s\S]+Месяц[\s\S]+В резерве на плановые[\s\S]+Прогноз/);
       assert.doesNotMatch(calls[2].text, /[▰▱]/);
       assert.deepEqual(calls[2].replyMarkup.inline_keyboard.flat().map((button) => button.callback_data).filter(Boolean),
         ["ee:x:91:q:cm", "ee:x:91:o", "ee:x:91:del"]);
@@ -2706,8 +2706,12 @@ test("confirm callback edits the original draft message into the classic summary
   const calls = [];
   const repo = fakeRepository();
   repo.saveDraftAsExpense = async () => ({
-    expenses: [{ id: 1, amount_base: 75 }],
-    dashboardSnapshot: (await repo.dashboard()).snapshot,
+    expenses: [{ id: 1, amount_original: 200, currency_original: "INR", amount_base: 2.5, base_currency: "USD", description: "кофе", category_slug: "food_cafe" }],
+    dashboardSnapshot: {
+      baseCurrency: "USD", travelCurrency: "INR", display: { currency: "USD", month: 10 },
+      today: 2.5, dayPlanLimit: 32, dayRemaining: 29.5,
+      month: 10, monthlyBudget: 960, plannedRemaining: 50, freeRemaining: 900, forecastMonthTotal: 800
+    },
     alreadySaved: false
   });
   const bot = createTelegramBot({
@@ -2754,7 +2758,13 @@ test("confirm callback edits the original draft message into the classic summary
   assert.ok(edit);
   assert.equal(edit.chatId, 10);
   assert.equal(edit.messageId, 55);
-  assert.match(edit.text, /Записал|Saved/);
+  assert.match(edit.text, /Записал[\s\S]+200,00 INR/);
+  assert.match(edit.text, /Сегодня[\s\S]+Обычные: <b>2,50 USD \/ 32,00 USD<\/b>\nОсталось: <b>29,50 USD<\/b>/);
+  assert.match(edit.text, /Месяц[\s\S]+10,00 USD \/ 960,00 USD/);
+  assert.match(edit.text, /В резерве на плановые:<\/b> 50,00 USD/);
+  assert.match(edit.text, /Свободно после плановых:<\/b> <b>900,00 USD<\/b>/);
+  assert.match(edit.text, /Прогноз[\s\S]+Ожидаемые траты: <b>800,00 USD<\/b>\n🟢 Ниже бюджета на <b>160,00 USD<\/b>/);
+  assert.doesNotMatch(edit.text, /≈/);
   assert.deepEqual(edit.replyMarkup.inline_keyboard.map((row) => row.map((button) => button.callback_data ?? button.web_app?.url)), [
     ["ee:x:1:q:cm"],
     ["ee:x:1:o", "ee:x:1:del"],
